@@ -2703,7 +2703,8 @@ document.getElementById('addMatchForm').addEventListener('submit', async (e) => 
         if(load) load.classList.add('d-none');
         if (outcome === 'queued') showToast('No signal: match saved on this phone and will upload automatically. Keep the app open until you have signal.');
         const matchesTab = document.querySelector('button[data-bs-target="#matches"]');
-        if(matchesTab) bootstrap.Tab.getInstance(matchesTab).show();
+        // getOrCreate: getInstance is null until the tab has been tapped once this session
+        if(matchesTab) bootstrap.Tab.getOrCreateInstance(matchesTab).show();
     } catch (err) {
         if(load) load.classList.add('d-none'); 
         alert("Error: " + err.message); 
