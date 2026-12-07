@@ -54,10 +54,9 @@ service cloud.firestore {
       let d = request.resource.data;
       return d.keys().hasAll(['date', 'type', 'teams'])
         && d.date is timestamp
-        && d.type in ['Standard', 'Tournament']
         && d.teams is list
-        && d.teams.size() >= 2
-        && d.teams.size() <= 3;
+        && ((d.type == 'Standard' && d.teams.size() == 2)
+          || (d.type == 'Tournament' && d.teams.size() == 3));
     }
 
     /* ========== MATCHES (legacy, retired) ========== */
@@ -85,37 +84,32 @@ service cloud.firestore {
     // of truth for player identity — corrupting it corrupts all history.
     match /players_v2/{playerId} {
       allow read: if true;
-      allow create: if isOrganizer();          // a new joiner mid-entry
+      allow create: if isOrganizer()
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() > 0;
       allow update, delete: if isOwner();      // a rename rewrites every stat
     }
 
     /* ========== LOCATIONS ========== */
     match /locations/{locId} {
       allow read: if true;
-      allow write: if isOrganizer();
+      allow create, update: if isOrganizer();
+      allow delete: if isOwner();
     }
 
     /* ========== FIXTURES & ROASTS (Item 42) ========== */
-    // Rules are not filters. A listener that does not carry a query constraint
-    // matching the condition below is rejected outright — it is not silently
-    // narrowed to the readable documents. That is what broke the public Roast and
-    // Next Game cards: app.js listened unconstrained. It now listens with
-    // .where('status','==','scheduled') / .where('status','==','published') when
-    // signed out, and unconstrained only as admin.
-    //
-    // Verified in the rules emulator: an inequality condition here
-    // (status != 'draft') DOES admit the equality query, so the previous wording
-    // works too. These conditions mirror the client queries exactly anyway —
-    // that is the intent, not a workaround.
+    // Read access mirrors the client queries exactly. Creates and updates go
+    // exclusively through Cloud Functions (Admin SDK) so predictions, roast
+    // opt-outs, and schema rules cannot be bypassed directly from the client.
     match /fixtures/{fixtureId} {
       allow read: if isOrganizer() || (resource != null && resource.data.status == 'scheduled');
-      allow create, update: if isOrganizer();
+      allow create, update: if false;
       allow delete: if isOwner();
     }
 
     match /roasts/{roastId} {
       allow read: if isOrganizer() || (resource != null && resource.data.status == 'published');
-      allow create, update: if isOrganizer();
+      allow create, update: if false;
       allow delete: if isOwner();   // no undo — owner only
     }
 

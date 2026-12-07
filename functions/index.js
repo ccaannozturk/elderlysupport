@@ -69,13 +69,21 @@ function assertOrganizer(context) {
   }
 }
 
+function parseJsonObject(rawText) {
+  const cleaned = String(rawText || '').replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
+  const first = cleaned.search(/[[{]/);
+  const last = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
+  const slice = (first >= 0 && last > first) ? cleaned.slice(first, last + 1) : cleaned;
+  return JSON.parse(slice);
+}
+
 /**
  * Core model execution engine with strict error-discriminated fallback chain.
  *
  * Fallback triggers: 404 (model not found), 403 on model, 400 (unsupported parameters / deprecated).
  * DO NOT fallback on: 429 (rate limit), missing/invalid API key, network timeout, safety blocks.
  */
-async function callGeminiWithFallback(apiKey, prompt, preferredModel) {
+async function callGeminiWithFallback(apiKey, prompt, preferredModel, responseMimeType = 'application/json') {
   const candidates = [];
   if (preferredModel && typeof preferredModel === 'string' && preferredModel.trim()) {
     candidates.push(preferredModel.trim());
@@ -93,6 +101,7 @@ async function callGeminiWithFallback(apiKey, prompt, preferredModel) {
   for (let i = 0; i < candidates.length; i++) {
     const candidateModel = candidates[i];
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const generationConfig = responseMimeType ? { responseMimeType } : {};
 
     let res;
     try {
@@ -101,10 +110,7 @@ async function callGeminiWithFallback(apiKey, prompt, preferredModel) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json'
-            // Universal compatibility: NO temperature, top_p, top_k, or thinking parameters
-          }
+          generationConfig
         })
       });
     } catch (netErr) {
@@ -125,13 +131,11 @@ async function callGeminiWithFallback(apiKey, prompt, preferredModel) {
       }
 
       try {
-        db.collection('config').doc('gemini_meta').set({
+        await db.collection('config').doc('gemini_meta').set({
           lastUsedModel: candidateModel,
           lastFallbackFrom: fellBackFrom || null,
           lastCallTimestamp: admin.firestore.FieldValue.serverTimestamp()
-        }, { merge: true }).catch(metaErr => {
-          console.warn('Failed to update gemini_meta lastUsedModel:', metaErr.message);
-        });
+        }, { merge: true });
       } catch (metaErr) {
         console.warn('Failed to update gemini_meta lastUsedModel:', metaErr.message);
       }
@@ -146,6 +150,7 @@ async function callGeminiWithFallback(apiKey, prompt, preferredModel) {
 
     const status = res.status;
     const errBody = await res.text();
+    const errLower = errBody.toLowerCase();
 
     // 1. Rate Limit (429): DO NOT WALK CHAIN
     if (status === 429) {
@@ -155,8 +160,11 @@ async function callGeminiWithFallback(apiKey, prompt, preferredModel) {
       );
     }
 
-    // 2. Invalid API Key: DO NOT WALK CHAIN
-    if (status === 401 || (status === 400 && errBody.toLowerCase().includes('api_key_invalid'))) {
+    // 2. Invalid API Key: DO NOT WALK CHAIN (across 400/401/403)
+    if (
+      status === 401 ||
+      ((status === 400 || status === 403) && (errLower.includes('api_key_invalid') || errLower.includes('api key not valid')))
+    ) {
       throw new functions.https.HttpsError(
         'unauthenticated',
         'Gemini API key is invalid or rejected by Google AI Studio. Please re-enter your API key in Settings.'
@@ -344,7 +352,10 @@ exports.parseLineup = functions.runWith({ timeoutSeconds: 120 }).https.onCall(as
   const metaDoc = await db.collection('config').doc('gemini_meta').get();
   const selectedModel = (metaDoc.exists && metaDoc.data().selectedModel) ? metaDoc.data().selectedModel : MODEL_FALLBACK_CHAIN[0];
 
-  const playersSnap = await db.collection('players_v2').get();
+  const [playersSnap, locationsSnap] = await Promise.all([
+    db.collection('players_v2').get(),
+    db.collection('locations').get()
+  ]);
   const knownPlayersMap = new Map();
   const rosterContext = [];
 
@@ -359,6 +370,19 @@ exports.parseLineup = functions.runWith({ timeoutSeconds: 120 }).https.onCall(as
     }
   });
 
+  const knownVenues = new Set([
+    'Sporthal ROC Europaboulevard',
+    'Sporthal Calvijn',
+    'Sportgebouw Bibian Mentel',
+    'Sporthallen Zuid',
+    'Zeeburgereiland - Outdoor'
+  ]);
+  locationsSnap.forEach(doc => {
+    const d = doc.data();
+    const vName = (d && d.name) ? String(d.name).trim() : doc.id;
+    if (vName) knownVenues.add(vName);
+  });
+
   const prompt = `You are an expert football match lineup parser for the Elderly Support League in Amsterdam.
 Parse the following raw match announcement / WhatsApp lineup message into strict JSON.
 
@@ -368,7 +392,7 @@ ${JSON.stringify(rosterContext)}
 PARSING INSTRUCTIONS & EXAMPLES:
 1. "matchType": "Standard" (2 teams, goals scored) or "Tournament" (3 teams, ranked 1st/2nd/3rd with 3/1/0 points).
 2. "date": Extract match date in YYYY-MM-DD format if mentioned, otherwise null.
-3. "venue": Extract match location if mentioned (one of: "Sporthal ROC Europaboulevard", "Sporthal Calvijn", "Sportgebouw Bibian Mentel", "Sporthallen Zuid", "Zeeburgereiland - Outdoor"), otherwise null.
+3. "venue": Extract match location if mentioned (one of: ${Array.from(knownVenues).map(v => JSON.stringify(v)).join(', ')}), otherwise null.
 4. "teams": Array of team objects with:
    - "name": Clean team name (remove color mentions like "in 🔴:", "in 🔵:", "in 🟡:", "(red)", "[blue]", "in yellow", "team red", etc., trailing colons). E.g. "The Fifantinos 🤑 in 🔴:" -> "The Fifantinos 🤑", "Neymark Senior 🇸🇦👴 in 🔴:" -> "Neymark Senior 🇸🇦👴".
    - "color": "red" | "blue" | "yellow" | null.
@@ -431,8 +455,9 @@ ${rawText}
   const validatedTeams = [];
   for (const t of (parsed.teams || [])) {
     const validatedPlayers = [];
-    for (const p of (t.players || [])) {
-      let rawName = (p.rawName || '').replace(/\s*\((?:r|ref|referee|gk|keeper|c|captain|sub)\)/gi, '').trim();
+    for (const rawP of (t.players || [])) {
+      const p = typeof rawP === 'string' ? { rawName: rawP, playerId: null, confidence: 0.5 } : (rawP || {});
+      let rawName = String(p.rawName || '').replace(/\s*\((?:r|ref|referee|gk|keeper|c|captain|sub)\)/gi, '').trim();
       let pId = p.playerId;
       let conf = typeof p.confidence === 'number' ? p.confidence : 0.5;
 
@@ -442,7 +467,7 @@ ${rawText}
       }
 
       validatedPlayers.push({
-        rawName: rawName || p.rawName,
+        rawName: rawName || p.rawName || '',
         playerId: pId,
         confidence: conf
       });
@@ -766,7 +791,7 @@ function computeNemesisAndRivalry(matches, targetIdOrName, playersRegistry = new
 
   let nemesis = null;
   Object.entries(opposed).forEach(([oppId, rec]) => {
-    if (rec.played >= MIN_GAMES_PAIR) {
+    if (rec.played >= MIN_GAMES_PAIR && rec.lost > 0) {
       if (!nemesis || rec.lost > nemesis.lost || (rec.lost === nemesis.lost && rec.played > nemesis.played)) {
         nemesis = {
           id: oppId,
@@ -898,15 +923,49 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
         });
       });
     } else if (m.type === 'Tournament') {
-      const r1 = m.teams.find(t => t.rank === 1) || m.teams[0];
-      m.teams.forEach(t => {
-        const isWin = (t === r1 || t.rank === 1);
-        (t.players || []).forEach(p => {
+      m.teams.forEach((t, tIdx) => {
+        const pts = t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0));
+        const res = pts >= 3 ? 'W' : (pts === 1 ? 'D' : 'L');
+        const pList = t.players || [];
+
+        pList.forEach(p => {
           preCaps[p] = (preCaps[p] || 0) + 1;
           lastPlayedDate[p] = mDate;
+
+          if (!venueStats[p]) venueStats[p] = {};
+          if (!venueStats[p][mVenue]) venueStats[p][mVenue] = { played: 0, won: 0 };
+          venueStats[p][mVenue].played++;
+          if (res === 'W') venueStats[p][mVenue].won++;
+
           if (!preStreaks[p]) preStreaks[p] = { w: 0, u: 0 };
-          if (isWin) { preStreaks[p].w++; preStreaks[p].u++; }
+          if (res === 'W') { preStreaks[p].w++; preStreaks[p].u++; }
+          else if (res === 'D') { preStreaks[p].w = 0; preStreaks[p].u++; }
           else { preStreaks[p].w = 0; preStreaks[p].u = 0; }
+        });
+
+        const sortedP = [...pList].sort();
+        for (let i = 0; i < sortedP.length; i++) {
+          for (let j = i + 1; j < sortedP.length; j++) {
+            const key = `${sortedP[i]}__${sortedP[j]}`;
+            if (!duoRecords[key]) duoRecords[key] = { played: 0, won: 0 };
+            duoRecords[key].played++;
+            if (res === 'W') duoRecords[key].won++;
+          }
+        }
+
+        const myRank = t.rank !== undefined ? t.rank : (pts >= 3 ? 1 : (pts === 1 ? 2 : 3));
+        m.teams.forEach((otherT, oIdx) => {
+          if (oIdx === tIdx) return;
+          const oppPts = otherT.points !== undefined ? otherT.points : (otherT.rank === 1 ? 3 : (otherT.rank === 2 ? 1 : 0));
+          const oppRank = otherT.rank !== undefined ? otherT.rank : (oppPts >= 3 ? 1 : (oppPts === 1 ? 2 : 3));
+          const h2hRes = myRank < oppRank ? 'W' : (myRank === oppRank ? 'D' : 'L');
+          pList.forEach(p1 => {
+            (otherT.players || []).forEach(p2 => {
+              const k1 = `${p1}__${p2}`;
+              if (!h2hHistory[k1]) h2hHistory[k1] = [];
+              h2hHistory[k1].push(h2hRes);
+            });
+          });
         });
       });
     }
@@ -1226,6 +1285,234 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
         });
       }
     });
+  } else if (targetMatch.type === 'Tournament' && targetMatch.teams && targetMatch.teams.length >= 3) {
+    // Non-goal angles for 3-team Tournaments (never blowout or high_scoring)
+    const sortedTeams = [...targetMatch.teams].sort((a, b) => (a.rank || 99) - (b.rank || 99));
+    const winTeam = sortedTeams[0];
+    const winTeamName = (winTeam.teamName || '1st Place').trim();
+    const otherNames = sortedTeams.slice(1).map((t, i) => (t.teamName || `Team ${i + 2}`).trim());
+
+    const teamInfo = sortedTeams.map((t, i) => {
+      const pts = t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0));
+      const res = pts >= 3 ? 'W' : (pts === 1 ? 'D' : 'L');
+      const pList = t.players || [];
+      const avgElo = pList.length ? Math.round(pList.reduce((sum, p) => sum + getPreElo(p), 0) / pList.length) : STARTING_ELO;
+      return {
+        team: t,
+        name: (t.teamName || `Team ${i + 1}`).trim(),
+        pts,
+        res,
+        players: pList,
+        avgElo
+      };
+    });
+
+    // Angle 1: Tournament Upset (1st place team avg Elo >= 25 below average of other two teams)
+    const winInfo = teamInfo[0];
+    const otherAvgElo = Math.round((teamInfo[1].avgElo + teamInfo[2].avgElo) / 2);
+    const eloGap = otherAvgElo - winInfo.avgElo;
+    if (eloGap >= 25) {
+      const score = Math.min(100, Math.round(45 + eloGap * 0.6));
+      candidates.push({
+        type: 'upset',
+        score,
+        winnerTeamName: winInfo.name,
+        loserTeamName: otherNames[0],
+        winnerElo: winInfo.avgElo,
+        loserElo: otherAvgElo,
+        eloGap,
+        facts: `${winInfo.name} (${winInfo.avgElo} Elo) won the 3-team tournament ahead of higher-rated rivals (${otherAvgElo} avg Elo, gap: ${eloGap} points)`
+      });
+    }
+
+    // Angles 4-10 across Tournament teams
+    teamInfo.forEach((ti, idx) => {
+      const { name: teamName, res, players } = ti;
+      const tournClause = res === 'W'
+        ? `as ${teamName} won the 3-team tournament`
+        : (res === 'D' ? `as ${teamName} finished 2nd behind ${winTeamName}` : `as ${winTeamName} won the 3-team tournament`);
+
+      players.forEach(p => {
+        const prior = preStreaks[p] || { w: 0, u: 0 };
+        const pName = nameResolver(p);
+
+        if (res !== 'W' && prior.w >= 3) {
+          const score = Math.min(100, 45 + prior.w * 12);
+          candidates.push({
+            type: 'streak_broken',
+            score,
+            playerName: pName,
+            playerId: p,
+            teamName,
+            streakLength: prior.w,
+            streakType: 'winning run',
+            facts: `${pName} (${teamName}) saw their ${prior.w}-game winning streak end ${tournClause}`
+          });
+        } else if (res === 'L' && prior.u >= 4) {
+          const score = Math.min(100, 45 + prior.u * 10);
+          candidates.push({
+            type: 'streak_broken',
+            score,
+            playerName: pName,
+            playerId: p,
+            teamName,
+            streakLength: prior.u,
+            streakType: 'unbeaten run',
+            facts: `${pName} (${teamName}) saw their ${prior.u}-game unbeaten streak snapped ${tournClause}`
+          });
+        }
+
+        if (res === 'W' && (prior.w + 1) >= 4) {
+          const newLen = prior.w + 1;
+          const score = Math.min(95, 40 + newLen * 10);
+          candidates.push({
+            type: 'streak_extended',
+            score,
+            playerName: pName,
+            playerId: p,
+            teamName,
+            streakLength: newLen,
+            streakType: 'consecutive wins',
+            facts: `${pName} (${teamName}) won their ${newLen}th consecutive match ${tournClause}`
+          });
+        }
+
+        const currentC = (preCaps[p] || 0) + 1;
+        if (currentC % 25 === 0) {
+          const baseScore = currentC === 100 ? 95 : (currentC === 50 ? 85 : 75);
+          const score = res === 'W' ? baseScore + 5 : baseScore;
+          candidates.push({
+            type: 'milestone_hit',
+            score,
+            playerName: pName,
+            playerId: p,
+            teamName,
+            caps: currentC,
+            won: res === 'W',
+            facts: `${pName} (${teamName}) reached ${currentC} career caps (${tournClause})`
+          });
+        }
+
+        const caps = preCaps[p] || 0;
+        const lastDate = lastPlayedDate[p];
+        if (caps >= 5 && lastDate && targetDate) {
+          const diffDays = Math.round((targetDate.getTime() - lastDate.getTime()) / (1000 * 60 * 60 * 24));
+          if (diffDays >= 60) {
+            const months = Math.round(diffDays / 30);
+            const score = Math.min(90, 40 + Math.round(diffDays / 20) * 6);
+            candidates.push({
+              type: 'return',
+              score,
+              playerName: pName,
+              teamName,
+              daysAbsent: diffDays,
+              monthsAbsent: months,
+              facts: `${pName} (${teamName}) returned to the league after ${diffDays} days (${months} months) ${tournClause}`
+            });
+          }
+        }
+
+        if (res === 'W' && targetVenue) {
+          const vData = (venueStats[p] && venueStats[p][targetVenue]) ? venueStats[p][targetVenue] : { played: 0, won: 0 };
+          const newPlayed = vData.played + 1;
+          const newWon = vData.won + 1;
+          if (newPlayed >= 4) {
+            const rate = Math.round((newWon / newPlayed) * 100);
+            if (rate >= 80) {
+              const score = Math.min(85, 40 + newWon * 8);
+              candidates.push({
+                type: 'venue',
+                score,
+                playerName: pName,
+                teamName,
+                venueName: targetVenue,
+                venueWins: newWon,
+                venuePlayed: newPlayed,
+                venueWinRatePct: rate,
+                facts: `${pName} (${teamName}) has won ${newWon} of ${newPlayed} games at ${targetVenue} (${rate}% win rate) ${tournClause}`
+              });
+            }
+          }
+        }
+      });
+
+      // Duos & First-time teammates
+      const sortedP = [...players].sort();
+      for (let i = 0; i < sortedP.length; i++) {
+        for (let j = i + 1; j < sortedP.length; j++) {
+          const p1 = sortedP[i], p2 = sortedP[j];
+          const key = `${p1}__${p2}`;
+          const prior = duoRecords[key] || { played: 0, won: 0 };
+          const newPlayed = prior.played + 1;
+          const newWon = prior.won + (res === 'W' ? 1 : 0);
+
+          if (newPlayed >= 4 && res === 'W') {
+            const winRate = Math.round((newWon / newPlayed) * 100);
+            if (winRate >= 80) {
+              const score = Math.min(90, 45 + newPlayed * 7);
+              candidates.push({
+                type: 'duo_notable',
+                score,
+                player1Name: nameResolver(p1),
+                player2Name: nameResolver(p2),
+                teamName,
+                played: newPlayed,
+                won: newWon,
+                winRatePct: winRate,
+                status: 'dominant partners',
+                facts: `${nameResolver(p1)} and ${nameResolver(p2)} (${teamName}) have now won ${newWon} of their ${newPlayed} matches as teammates (${winRate}%) ${tournClause}`
+              });
+            }
+          }
+
+          const c1 = preCaps[p1] || 0, c2 = preCaps[p2] || 0;
+          if (c1 >= 10 && c2 >= 10 && prior.played === 0) {
+            const score = Math.min(85, 45 + Math.min(c1, c2) * 1.5);
+            candidates.push({
+              type: 'first_together',
+              score: Math.round(score),
+              player1Name: nameResolver(p1),
+              player2Name: nameResolver(p2),
+              teamName,
+              p1Caps: c1 + 1,
+              p2Caps: c2 + 1,
+              facts: `Veterans ${nameResolver(p1)} (${c1 + 1} caps) and ${nameResolver(p2)} (${c2 + 1} caps) shared a team (${teamName}) for the first time in league history ${tournClause}`
+            });
+          }
+        }
+      }
+
+      // Nemesis broken for Tournament 1st place vs 2nd/3rd opponents
+      if (idx === 0) {
+        teamInfo.slice(1).forEach(oppTi => {
+          players.forEach(p1 => {
+            oppTi.players.forEach(p2 => {
+              const h2h = h2hHistory[`${p1}__${p2}`] || [];
+              let trailingLosses = 0;
+              for (let k = h2h.length - 1; k >= 0; k--) {
+                if (h2h[k] === 'L') trailingLosses++;
+                else break;
+              }
+              if (trailingLosses >= 3) {
+                const hadPriorWin = h2h.includes('W');
+                const streakPhrase = hadPriorWin ? `snapped a ${trailingLosses}-game losing streak against` : 'earned their first victory over';
+                const score = Math.min(95, 50 + trailingLosses * 12);
+                candidates.push({
+                  type: 'nemesis_broken',
+                  score,
+                  winnerName: nameResolver(p1),
+                  loserName: nameResolver(p2),
+                  winnerTeamName: teamName,
+                  loserTeamName: oppTi.name,
+                  priorLosses: trailingLosses,
+                  facts: `${nameResolver(p1)} (${teamName}) ${streakPhrase} ${nameResolver(p2)} (${oppTi.name}) ${tournClause}`
+                });
+              }
+            });
+          });
+        });
+      }
+    });
   }
 
   candidates.sort((a, b) => b.score - a.score);
@@ -1528,7 +1815,7 @@ function parseRecapResponse(rawText, knownTeamNames = []) {
 }
 
 /** 5. Item 33: Match Recap Blurbs */
-exports.generateMatchRecap = functions.https.onCall(async (data, context) => {
+exports.generateMatchRecap = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   try {
     assertOrganizer(context);
 
@@ -1570,13 +1857,13 @@ exports.generateMatchRecap = functions.https.onCall(async (data, context) => {
 
     // Step 2: Silence Threshold - if no angle cleared threshold, store null recap
     if (angleRes.isSilent || !angleRes.topAngle) {
-      await db.collection('matches_v2').doc(matchId).set({
+      await db.collection('matches_v2').doc(matchId).update({
         recap: null,
         recapAngle: null,
         recapScore: angleRes.highestScore,
         recapModel: null,
         recapGeneratedAt: admin.firestore.FieldValue.serverTimestamp()
-      }, { merge: true });
+      });
 
       return {
         ok: true,
@@ -1641,13 +1928,13 @@ CORRECTION REQUIRED — YOUR PREVIOUS DRAFT FAILED FACT CHECKING:
 
     // Store cached recap, angle, score, model on match document
     const now = admin.firestore.FieldValue.serverTimestamp();
-    await db.collection('matches_v2').doc(matchId).set({
+    await db.collection('matches_v2').doc(matchId).update({
       recap: recapText,
       recapAngle: topAngle.type,
       recapScore: topAngle.score,
       recapModel: geminiRes.modelUsed,
       recapGeneratedAt: now
-    }, { merge: true });
+    });
 
     return {
       ok: true,
@@ -1667,12 +1954,15 @@ CORRECTION REQUIRED — YOUR PREVIOUS DRAFT FAILED FACT CHECKING:
 });
 
 /** 6. Item 34: Natural Language Stats Query */
-exports.queryStats = functions.https.onCall(async (data, context) => {
+exports.queryStats = functions.runWith({ timeoutSeconds: 120 }).https.onCall(async (data, context) => {
   assertOrganizer(context);
 
   const question = data && data.question ? String(data.question).trim() : '';
   if (!question) {
     throw new functions.https.HttpsError('invalid-argument', 'Question cannot be empty.');
+  }
+  if (question.length > 1000) {
+    throw new functions.https.HttpsError('invalid-argument', 'Question exceeds 1,000 character limit.');
   }
 
   const keyDoc = await db.collection('config').doc('gemini').get();
@@ -1822,52 +2112,16 @@ exports.queryStats = functions.https.onCall(async (data, context) => {
       const teams = m.teams || [];
       teams.forEach(t => (t.players || []).forEach(initPlayer));
 
-      teams.forEach((t, i) => {
+      teams.forEach((t) => {
         const pts = t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0));
-        const rank = t.rank || (i + 1);
-        const res = rank === 1 ? 'W' : (rank === 2 ? 'D' : 'L');
+        const res = pts >= 3 ? 'W' : (pts === 1 ? 'D' : 'L');
 
         (t.players || []).forEach(p => {
           playerStats[p].played++;
           playerStats[p].pts += pts;
-          if (rank === 1) playerStats[p].won++;
-          else if (rank === 2) playerStats[p].drawn++;
+          if (res === 'W') playerStats[p].won++;
+          else if (res === 'D') playerStats[p].drawn++;
           else playerStats[p].lost++;
-
-          // Streaks
-          const st = streaks[p];
-          if (res === 'W') {
-            st.curW++;
-            st.curUnbeaten++;
-            st.curL = 0;
-            if (st.curW > st.maxW) st.maxW = st.curW;
-            if (st.curUnbeaten > st.maxUnbeaten) st.maxUnbeaten = st.curUnbeaten;
-          } else if (res === 'D') {
-            st.curW = 0;
-            st.curUnbeaten++;
-            st.curL = 0;
-            if (st.curUnbeaten > st.maxUnbeaten) st.maxUnbeaten = st.curUnbeaten;
-          } else {
-            st.curW = 0;
-            st.curUnbeaten = 0;
-            st.curL++;
-            if (st.curL > st.maxL) st.maxL = st.curL;
-          }
-          if (st.currentType === res) st.currentCount++;
-          else { st.currentType = res; st.currentCount = 1; }
-
-          // H2H against other tournament teams
-          teams.forEach((otherT, otherIdx) => {
-            if (otherIdx === i) return;
-            const otherRank = otherT.rank || (otherIdx + 1);
-            (otherT.players || []).forEach(op => {
-              if (!h2h[p][op]) h2h[p][op] = { against: 0, wonAgainst: 0, lostTo: 0, drawn: 0 };
-              h2h[p][op].against++;
-              if (rank < otherRank) h2h[p][op].wonAgainst++;
-              else if (rank > otherRank) h2h[p][op].lostTo++;
-              else h2h[p][op].drawn++;
-            });
-          });
         });
 
         // Duos
@@ -1894,25 +2148,29 @@ exports.queryStats = functions.https.onCall(async (data, context) => {
     const elo = Math.round((eloData.ratings && eloData.ratings[p.id] !== undefined) ? eloData.ratings[p.id] : STARTING_ELO);
     const eloMatches = (eloData.matchCounts && eloData.matchCounts[p.id] !== undefined) ? eloData.matchCounts[p.id] : 0;
     const isProvisional = eloMatches < MIN_GAMES_RANKED_ELO;
-    const st = streaks[p.id] || { maxW: 0, maxUnbeaten: 0, currentType: 'W', currentCount: 0 };
 
-    // Find top nemesis (opponent lost to most often, min 2 games against)
-    const opponents = Object.entries(h2h[p.id] || {})
+    const streakData = computePlayerStreaksAndForm(allMatchesList, p.id, playersRegistry);
+    const rivalryData = computeNemesisAndRivalry(allMatchesList, p.id, playersRegistry, getName);
+    const lastRes = streakData.history.length > 0 ? streakData.history[streakData.history.length - 1].result : 'W';
+    const curCount = lastRes === 'W' ? streakData.curW : (lastRes === 'L' ? streakData.curL : streakData.curU);
+
+    const opponents = Object.entries(rivalryData.opposed || {})
       .map(([opId, rec]) => ({
         opponent: getName(opId),
-        playedAgainst: rec.against,
-        lostTo: rec.lostTo,
-        wonAgainst: rec.wonAgainst,
+        playedAgainst: rec.played,
+        lostTo: rec.lost,
+        wonAgainst: rec.won,
         drawn: rec.drawn,
-        lossRate: rec.against > 0 ? Math.round((rec.lostTo / rec.against) * 100) : 0
+        lossRate: rec.played > 0 ? Math.round((rec.lost / rec.played) * 100) : 0
       }))
-      .sort((a, b) => (b.lostTo !== a.lostTo ? b.lostTo - a.lostTo : b.lossRate - a.lossRate));
+      .sort((a, b) => (b.lostTo !== a.lostTo ? b.lostTo - a.lostTo : b.playedAgainst - a.playedAgainst));
 
-    const topNemesis = opponents.length > 0 ? opponents[0] : null;
+    const topNemesis = rivalryData.nemesis;
 
     return {
       name: p.name,
       played: p.played,
+      stdPlayed: p.stdPlayed,
       won: p.won,
       drawn: p.drawn,
       lost: p.lost,
@@ -1921,12 +2179,12 @@ exports.queryStats = functions.https.onCall(async (data, context) => {
       winRate: `${wr}%`,
       eloRating: elo,
       isProvisionalElo: isProvisional,
-      currentStreak: `${st.currentCount} ${st.currentType}`,
-      longestWinStreak: st.maxW,
-      longestUnbeatenStreak: st.maxUnbeaten,
+      currentStreak: `${curCount} ${lastRes}`,
+      longestWinStreak: streakData.maxW,
+      longestUnbeatenStreak: streakData.maxU,
       goalsForPerGame: avgGF,
       curseImpactDeltaGF: deltaGF,
-      topNemesis: topNemesis ? `${topNemesis.opponent} (Lost ${topNemesis.lostTo} of ${topNemesis.playedAgainst} games opposed)` : 'None',
+      topNemesis: topNemesis ? `${topNemesis.name} (Lost ${topNemesis.lost} of ${topNemesis.played} games opposed)` : 'None',
       detailedHeadToHeadVsOpponents: opponents.slice(0, 8)
     };
   }).sort((a, b) => b.points - a.points);
@@ -1942,14 +2200,14 @@ exports.queryStats = functions.https.onCall(async (data, context) => {
 
   // Curse Stat ranking (players with >= 5 standard matches)
   const curseRankings = [...playerList]
-    .filter(p => p.played >= 5)
+    .filter(p => p.stdPlayed >= 5)
     .sort((a, b) => Number(a.curseImpactDeltaGF) - Number(b.curseImpactDeltaGF));
 
   const mostCursedPlayer = curseRankings.length > 0 ? curseRankings[0] : null;
   const mostBlessedPlayer = curseRankings.length > 0 ? curseRankings[curseRankings.length - 1] : null;
 
   const statsContext = {
-    totalMatchesRecorded: matchesSnap.size,
+    totalMatchesRecorded: allMatchesList.length,
     standardMatches: stdMatches.length,
     leagueAverageGoalsPerTeamMatch: leagueAvgGF.toFixed(2),
     mostCursedPlayer: mostCursedPlayer ? `${mostCursedPlayer.name} (${mostCursedPlayer.curseImpactDeltaGF} team GF/game vs league avg)` : null,
@@ -1966,7 +2224,7 @@ exports.queryStats = functions.https.onCall(async (data, context) => {
 Answer the question accurately using ONLY the official computed figures below.
 
 OFFICIAL COMPUTED LEAGUE DATA:
-${JSON.stringify(statsContext, null, 2)}
+${JSON.stringify(statsContext)}
 
 STRICT RULES:
 1. Answer ONLY using facts and figures explicitly present in the data above.
@@ -1985,13 +2243,15 @@ USER QUESTION:
 `;
 
   const geminiRes = await callGeminiWithFallback(apiKey, prompt, selectedModel);
-  let answerText = geminiRes.text;
+  let answerText = '';
   try {
-    const cleaned = geminiRes.text.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    answerText = parsed.answer || parsed.response || parsed.text || cleaned;
+    const parsed = parseJsonObject(geminiRes.text);
+    answerText = parsed.answer || parsed.response || parsed.text || '';
   } catch (e) {
-    answerText = geminiRes.text.replace(/^\{.*"answer":\s*"(.*)"\s*\}$/s, '$1').trim();
+    throw new functions.https.HttpsError('internal', `Failed to parse stats assistant response (${geminiRes.modelUsed}).`);
+  }
+  if (!answerText) {
+    throw new functions.https.HttpsError('internal', 'Stats assistant returned an empty answer.');
   }
 
   return {
@@ -2043,8 +2303,7 @@ RULES:
   const geminiRes = await callGeminiWithFallback(apiKey, prompt, selectedModel);
   let suggestions = [];
   try {
-    const cleaned = geminiRes.text.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
+    const parsed = parseJsonObject(geminiRes.text);
     suggestions = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
   } catch (e) {
     suggestions = [];
@@ -2085,7 +2344,12 @@ exports.auditDataHealth = functions.https.onCall(async (data, context) => {
     tournamentMatches: rawMatches.filter(m => m.type === 'Tournament').length,
     missingDates: rawMatches.filter(m => !m.date).map(m => m.id),
     missingVenues: rawMatches.filter(m => !m.location).map(m => m.id),
-    unusualLineupSizes: rawMatches.filter(m => (m.teams || []).some(t => !t.players || t.players.length < 3 || t.players.length > 8)).map(m => ({ id: m.id, date: m.date })),
+    unusualLineupSizes: rawMatches
+      .filter(m => (m.teams || []).some(t => !t.players || t.players.length < 3 || t.players.length > 8))
+      .map(m => {
+        const dt = getMatchDate(m);
+        return { id: m.id, date: isNaN(dt.getTime()) ? null : dt.toISOString().slice(0, 10) };
+      }),
     highScores: rawMatches.filter(m => m.type === 'Standard' && (m.teams || []).some(t => t.score >= 15)).map(m => ({ id: m.id, scores: m.teams.map(t => t.score) }))
   };
 
@@ -2095,21 +2359,32 @@ Review the following aggregated summary of the match database and provide 3-5 co
 DATABASE SUMMARY:
 ${JSON.stringify(summary, null, 2)}
 
-Output plain text advisory bullet points for the league administrator.
+Return strict JSON:
+{"bullets": ["First diagnostic observation...", "Second observation..."]}
 `;
 
   const geminiRes = await callGeminiWithFallback(apiKey, prompt, selectedModel);
+  let reportText = '';
+  try {
+    const parsed = parseJsonObject(geminiRes.text);
+    const bullets = Array.isArray(parsed.bullets) ? parsed.bullets.map(b => String(b).trim()).filter(Boolean) : [];
+    reportText = bullets.length > 0 ? bullets.map(b => `• ${b}`).join('\n') : String(parsed.report || geminiRes.text).trim();
+  } catch (e) {
+    reportText = geminiRes.text.trim();
+  }
 
   return {
     ok: true,
-    report: geminiRes.text.trim(),
+    report: reportText,
     modelUsed: geminiRes.modelUsed
   };
 });
 
 /** 10. Item 39: Scheduled & On-Demand Firestore Backup to Cloud Storage */
 async function performFirestoreBackup() {
-  const collectionsToBackup = ['matches_v2', 'players_v2', 'locations', 'config', 'awards'];
+  // Never back up config/gemini (which holds the secret Gemini API key) or retired collections
+  const collectionsToBackup = ['matches_v2', 'players_v2', 'locations', 'fixtures', 'roasts'];
+  const safeConfigDocs = ['gemini_meta', 'roast_settings'];
   const backupData = {
     project: 'elderly-support-league',
     takenAt: new Date().toISOString(),
@@ -2124,26 +2399,30 @@ async function performFirestoreBackup() {
     });
   }
 
+  backupData.collections.config = [];
+  for (const docId of safeConfigDocs) {
+    const docSnap = await db.collection('config').doc(docId).get();
+    if (docSnap.exists) {
+      backupData.collections.config.push({ id: docSnap.id, ...docSnap.data() });
+    }
+  }
+
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const filename = `backups/backup-${timestamp}.json`;
   const jsonContent = JSON.stringify(backupData, null, 2);
 
-  try {
-    const bucket = admin.storage().bucket();
-    const file = bucket.file(filename);
-    await file.save(jsonContent, {
-      contentType: 'application/json',
+  const bucket = admin.storage().bucket();
+  const file = bucket.file(filename);
+  await file.save(jsonContent, {
+    contentType: 'application/json',
+    metadata: {
+      cacheControl: 'no-cache',
       metadata: {
-        cacheControl: 'no-cache',
-        metadata: {
-          matchesCount: String(backupData.collections.matches_v2.length),
-          playersCount: String(backupData.collections.players_v2.length)
-        }
+        matchesCount: String(backupData.collections.matches_v2.length),
+        playersCount: String(backupData.collections.players_v2.length)
       }
-    });
-  } catch (storageErr) {
-    console.warn('Storage save fallback:', storageErr.message);
-  }
+    }
+  });
 
   return {
     filename,
@@ -2157,8 +2436,12 @@ async function performFirestoreBackup() {
 
 exports.triggerBackup = functions.https.onCall(async (data, context) => {
   assertAdmin(context);
-  const result = await performFirestoreBackup();
-  return { ok: true, ...result };
+  try {
+    const result = await performFirestoreBackup();
+    return { ok: true, ...result };
+  } catch (err) {
+    throw new functions.https.HttpsError('internal', `Backup failed: ${err.message}`);
+  }
 });
 
 exports.scheduledBackup = functions.pubsub.schedule('every sunday 03:00').timeZone('Europe/Amsterdam').onRun(async (context) => {
@@ -2233,9 +2516,10 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
         for (let i = 0; i < sP.length; i++) {
           for (let j = i + 1; j < sP.length; j++) {
             const key = `${sP[i]}__${sP[j]}`;
-            if (!duoRecords[key]) duoRecords[key] = { p1: sP[i], p2: sP[j], played: 0, won: 0 };
+            if (!duoRecords[key]) duoRecords[key] = { p1: sP[i], p2: sP[j], played: 0, won: 0, drawn: 0 };
             duoRecords[key].played++;
             if (res === 'W') duoRecords[key].won++;
+            else if (res === 'D') duoRecords[key].drawn++;
           }
         }
       });
@@ -2252,14 +2536,43 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
         });
       });
     } else {
-      m.teams.forEach(t => {
-        const isWin = (t.rank === 1);
-        (t.players || []).forEach(p => {
+      m.teams.forEach((t, tIdx) => {
+        const pts = t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0));
+        const res = pts >= 3 ? 'W' : (pts === 1 ? 'D' : 'L');
+        const pList = t.players || [];
+        pList.forEach(p => {
           caps[p] = (caps[p] || 0) + 1;
           lastPlayedDate[p] = mDate;
           if (!currentStreaks[p]) currentStreaks[p] = { w: 0, l: 0, u: 0, winless: 0 };
-          if (isWin) { currentStreaks[p].w++; currentStreaks[p].u++; currentStreaks[p].l = 0; currentStreaks[p].winless = 0; }
+          if (res === 'W') { currentStreaks[p].w++; currentStreaks[p].u++; currentStreaks[p].l = 0; currentStreaks[p].winless = 0; }
+          else if (res === 'D') { currentStreaks[p].w = 0; currentStreaks[p].u++; currentStreaks[p].l = 0; currentStreaks[p].winless++; }
           else { currentStreaks[p].w = 0; currentStreaks[p].u = 0; currentStreaks[p].l++; currentStreaks[p].winless++; }
+        });
+
+        const sP = [...pList].sort();
+        for (let i = 0; i < sP.length; i++) {
+          for (let j = i + 1; j < sP.length; j++) {
+            const key = `${sP[i]}__${sP[j]}`;
+            if (!duoRecords[key]) duoRecords[key] = { p1: sP[i], p2: sP[j], played: 0, won: 0, drawn: 0 };
+            duoRecords[key].played++;
+            if (res === 'W') duoRecords[key].won++;
+            else if (res === 'D') duoRecords[key].drawn++;
+          }
+        }
+
+        const myRank = t.rank !== undefined ? t.rank : (pts >= 3 ? 1 : (pts === 1 ? 2 : 3));
+        m.teams.forEach((otherT, oIdx) => {
+          if (oIdx === tIdx) return;
+          const oppPts = otherT.points !== undefined ? otherT.points : (otherT.rank === 1 ? 3 : (otherT.rank === 2 ? 1 : 0));
+          const oppRank = otherT.rank !== undefined ? otherT.rank : (oppPts >= 3 ? 1 : (oppPts === 1 ? 2 : 3));
+          const h2hRes = myRank < oppRank ? 'W' : (myRank === oppRank ? 'D' : 'L');
+          pList.forEach(p1 => {
+            (otherT.players || []).forEach(p2 => {
+              const k1 = `${p1}__${p2}`;
+              if (!h2h[k1]) h2h[k1] = [];
+              h2h[k1].push(h2hRes);
+            });
+          });
         });
       });
     }
@@ -2297,12 +2610,13 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
       const days = Math.round(diffMs / (1000 * 60 * 60 * 24));
       if (days >= 35) {
         const score = Math.min(0.92, Number((0.48 + days * 0.005).toFixed(2)));
+        const lastSeenIso = lastPlayedDate[pId].toISOString().slice(0, 10);
         candidates.push({
           angleType: 'ghost',
           targetPlayerId: pId,
           targetPlayerName: getName(pId),
           score,
-          facts: `${getName(pId)} (${count} career caps) has not appeared for ${days} days (last seen ${lastPlayedDate[pId].toLocaleDateString()})`,
+          facts: `${getName(pId)} (${count} career caps) has not appeared for ${days} days (last seen ${lastSeenIso})`,
           rawMetric: `${days} days absent`
         });
       }
@@ -2322,7 +2636,7 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
           targetPlayerName: `${getName(d.p1)} & ${getName(d.p2)}`,
           score,
           facts: `${getName(d.p1)} and ${getName(d.p2)} have won only ${d.won} of their ${d.played} matches together (${wr}% win rate)`,
-          rawMetric: `${d.won}W-${d.played - d.won}L (${wr}%)`
+          rawMetric: `${d.won}W-${d.drawn || 0}D-${d.played - d.won - (d.drawn || 0)}L (${wr}%)`
         });
       }
     }
@@ -2412,6 +2726,26 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
 
 exports.computeRoastAngles = computeRoastAngles;
 
+function isTargetOptedOut(targetPlayerId, targetPlayerName, optedOutIds = [], playersNameMap = new Map()) {
+  const optSet = new Set((optedOutIds || []).map(x => String(x).trim().toLowerCase()).filter(Boolean));
+  if (optSet.size === 0) return false;
+
+  const idParts = String(targetPlayerId || '').split('__').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (idParts.some(part => optSet.has(part))) return true;
+
+  const optedOutNames = new Set();
+  for (const id of optSet) {
+    const disp = playersNameMap.get(id);
+    if (disp) optedOutNames.add(String(disp).trim().toLowerCase());
+  }
+  const rawName = String(targetPlayerName || '').trim().toLowerCase();
+  if (rawName && (optSet.has(rawName) || optedOutNames.has(rawName))) return true;
+  const nameParts = rawName.split(/\s*&\s*/).map(s => s.trim()).filter(Boolean);
+  if (nameParts.some(np => optSet.has(np) || optedOutNames.has(np))) return true;
+
+  return false;
+}
+
 /** 8. Item 42: Get Scored Roast Angle Candidates */
 exports.getRoastAngleCandidates = functions.https.onCall(async (data, context) => {
   assertOrganizer(context);
@@ -2429,12 +2763,13 @@ exports.getRoastAngleCandidates = functions.https.onCall(async (data, context) =
   const optOutList = settings.optedOutPlayerIds || [];
 
   const candidates = computeRoastAngles(allMatches, playersList, optOutList);
+  const isOwnerCaller = callerEmail(context) === OWNER_EMAIL.toLowerCase();
 
   return {
     ok: true,
     candidates,
     threshold: ROAST_THRESHOLD,
-    settings
+    settings: isOwnerCaller ? settings : null
   };
 });
 
@@ -2443,14 +2778,30 @@ exports.generateRoastVariants = functions.https.onCall(async (data, context) => 
   assertOrganizer(context);
 
   const angleType = data && data.angleType ? String(data.angleType).trim() : '';
+  const targetPlayerId = data && data.targetPlayerId ? String(data.targetPlayerId).trim() : '';
   const targetPlayerName = data && data.targetPlayerName ? String(data.targetPlayerName).trim() : '';
   const facts = data && data.facts ? String(data.facts).trim() : '';
-  const intensity = data && data.intensity !== undefined ? Number(data.intensity) : 3;
-  const allowProfanity = Boolean(data && data.allowProfanity);
 
   if (!facts || !targetPlayerName) {
     throw new functions.https.HttpsError('invalid-argument', 'Target player name and verified facts are required.');
   }
+
+  // Enforce owner-only roast safety settings server-side
+  const [settingsDoc, playersSnap] = await Promise.all([
+    db.collection('config').doc('roast_settings').get(),
+    db.collection('players_v2').get()
+  ]);
+  const settings = settingsDoc.exists ? settingsDoc.data() : { intensity: 3, allowProfanity: false, optedOutPlayerIds: [] };
+  const playersNameMap = new Map();
+  playersSnap.forEach(d => playersNameMap.set(d.id.toLowerCase(), d.data().displayName || d.id));
+
+  if (isTargetOptedOut(targetPlayerId, targetPlayerName, settings.optedOutPlayerIds || [], playersNameMap)) {
+    throw new functions.https.HttpsError('permission-denied', 'Target player has opted out of roasts.');
+  }
+
+  const rawIntensity = data && data.intensity !== undefined ? Number(data.intensity) : Number(settings.intensity || 3);
+  const intensity = Number.isFinite(rawIntensity) ? Math.min(5, Math.max(1, Math.round(rawIntensity))) : 3;
+  const allowProfanity = Boolean(settings.allowProfanity);
 
   const keyDoc = await db.collection('config').doc('gemini').get();
   if (!keyDoc.exists || !keyDoc.data().apiKey) {
@@ -2500,11 +2851,19 @@ CONTENT & PROFANITY RULES:
   const geminiRes = await callGeminiWithFallback(apiKey, prompt, selectedModel);
   let variants = [];
   try {
-    const cleaned = geminiRes.text.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    variants = parsed.variants || [];
+    const parsed = parseJsonObject(geminiRes.text);
+    const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.variants) ? parsed.variants : []);
+    variants = rawList
+      .map((v, idx) => {
+        const text = typeof v === 'string' ? v.trim() : String((v && (v.text || v.roast || v.variant)) || '').trim();
+        return text ? { id: (v && v.id) || (idx + 1), text } : null;
+      })
+      .filter(Boolean);
   } catch (e) {
-    variants = [{ id: 1, text: geminiRes.text.replace(/[{}"]/g, '').trim() }];
+    throw new functions.https.HttpsError('internal', `Failed to parse roast variants JSON (${geminiRes.modelUsed}).`);
+  }
+  if (variants.length === 0) {
+    throw new functions.https.HttpsError('internal', 'No roast variants returned by AI.');
   }
 
   return {
@@ -2523,10 +2882,23 @@ exports.publishRoast = functions.https.onCall(async (data, context) => {
   const targetPlayerName = data && data.targetPlayerName ? String(data.targetPlayerName).trim() : '';
   const angleType = data && data.angleType ? String(data.angleType).trim() : 'custom';
   const facts = data && data.facts ? String(data.facts).trim() : '';
-  const intensity = data && data.intensity ? Number(data.intensity) : 3;
+  const rawIntensity = data && data.intensity !== undefined ? Number(data.intensity) : 3;
+  const intensity = Number.isFinite(rawIntensity) ? Math.min(5, Math.max(1, Math.round(rawIntensity))) : 3;
 
   if (!roastText || !targetPlayerName) {
     throw new functions.https.HttpsError('invalid-argument', 'Roast text and target player are required.');
+  }
+
+  const [settingsDoc, playersSnap] = await Promise.all([
+    db.collection('config').doc('roast_settings').get(),
+    db.collection('players_v2').get()
+  ]);
+  const settings = settingsDoc.exists ? settingsDoc.data() : { optedOutPlayerIds: [] };
+  const playersNameMap = new Map();
+  playersSnap.forEach(d => playersNameMap.set(d.id.toLowerCase(), d.data().displayName || d.id));
+
+  if (isTargetOptedOut(targetPlayerId, targetPlayerName, settings.optedOutPlayerIds || [], playersNameMap)) {
+    throw new functions.https.HttpsError('permission-denied', 'Target player has opted out of roasts.');
   }
 
   const now = admin.firestore.FieldValue.serverTimestamp();
@@ -2546,6 +2918,15 @@ exports.publishRoast = functions.https.onCall(async (data, context) => {
   return { ok: true, roastId: docRef.id };
 });
 
+function computeThreeWayWinProb(eloList) {
+  if (!Array.isArray(eloList) || eloList.length === 0) return 33;
+  const maxElo = Math.max(...eloList);
+  const weights = eloList.map(r => Math.pow(10, (r - maxElo) / 400));
+  const sum = weights.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return 33;
+  return Math.round((weights[0] / sum) * 100);
+}
+
 /** 11. Item 42: Generate Fixture Preview & Immutable Prediction */
 exports.generateFixturePreview = functions.https.onCall(async (data, context) => {
   assertOrganizer(context);
@@ -2553,9 +2934,10 @@ exports.generateFixturePreview = functions.https.onCall(async (data, context) =>
   const squads = data && data.squads ? data.squads : [];
   const venue = data && data.venue ? String(data.venue).trim() : 'Sportgebouw Bibian Mentel';
   const fixtureDate = data && data.date ? String(data.date).trim() : '';
-  const intensity = data && data.intensity ? Number(data.intensity) : 3;
+  const rawIntensity = data && data.intensity !== undefined ? Number(data.intensity) : 3;
+  const intensity = Number.isFinite(rawIntensity) ? Math.min(5, Math.max(1, Math.round(rawIntensity))) : 3;
 
-  if (!squads || squads.length < 2) {
+  if (!Array.isArray(squads) || squads.length < 2) {
     throw new functions.https.HttpsError('invalid-argument', 'At least two squads are required for a fixture preview.');
   }
 
@@ -2591,9 +2973,7 @@ exports.generateFixturePreview = functions.https.onCall(async (data, context) =>
   if (squadStats.length >= 3) {
     const sorted = [...squadStats].sort((a, b) => b.avgElo - a.avgElo);
     predictedWinner = sorted[0].name;
-    const secondAvg = (sorted[1].avgElo + sorted[2].avgElo) / 2;
-    const expWin = computeExpectedScore(sorted[0].avgElo, secondAvg);
-    winProbability = Math.max(35, Math.min(85, Math.round(expWin * 100)));
+    winProbability = computeThreeWayWinProb(sorted.map(s => s.avgElo));
 
     matchDetailsSquads = squadStats.map((sq, idx) =>
       `- SQUAD ${idx + 1}: ${sq.name} (Average Elo: ${sq.avgElo}) — Lineup: ${sq.playerNames.join(', ')}`
@@ -2612,17 +2992,6 @@ exports.generateFixturePreview = functions.https.onCall(async (data, context) =>
     ].join('\n');
   }
 
-  // Identify head-to-head storylines
-  const storylineItems = [];
-  squadStats[0].players.forEach(pA => {
-    squadStats[1].players.forEach(pB => {
-      storylineItems.push({
-        pA: getName(pA),
-        pB: getName(pB)
-      });
-    });
-  });
-
   const flaggedStoryline = squadStats.length >= 3
     ? `3-Way Tournament: ${squadStats.map(s => `${s.name} (avg ${s.avgElo})`).join(' vs ')}`
     : `${squadStats[0].name} (avg ${squadStats[0].avgElo} Elo) vs ${squadStats[1].name} (avg ${squadStats[1].avgElo} Elo). Key rivalry clash.`;
@@ -2636,6 +3005,14 @@ exports.generateFixturePreview = functions.https.onCall(async (data, context) =>
   const metaDoc = await db.collection('config').doc('gemini_meta').get();
   const selectedModel = (metaDoc.exists && metaDoc.data().selectedModel) ? metaDoc.data().selectedModel : MODEL_FALLBACK_CHAIN[0];
 
+  const toneGuide = {
+    1: 'Warm, gentlemanly, dignified punditry with light banter.',
+    2: 'Confident, mildly teasing punditry.',
+    3: 'Pompous, sharp-tongued, supremely confident, theatrical.',
+    4: 'Cutting, dramatic, ruthless punditry.',
+    5: 'Scorched-earth, mercilessly arrogant Commissioner decree.'
+  }[intensity] || 'Pompous, supremely confident, entertaining, authoritative, slightly theatrical.';
+
   const formatLabel = squadStats.length >= 3 ? '3-Team Tournament' : 'Standard Match';
   const prompt = `You are "The Commissioner", the pompous, sharp-tongued, all-knowing authoritative executive of the Elderly Support recreational football league in Amsterdam.
 Write a 2 to 3 sentence official Match Preview & Prediction for the upcoming scheduled fixture (${formatLabel}).
@@ -2647,7 +3024,7 @@ ${matchDetailsSquads}
 - COMPUTED FAVORITE: ${predictedWinner} (${winProbability}% win probability based on team Elo ratings)
 
 STRICT COMMISSIONER GUIDELINES:
-1. Tone: Pompous, supremely confident, entertaining, authoritative, slightly theatrical.
+1. Tone (Intensity ${intensity}/5): ${toneGuide}
 2. Explicitly state your unwavering prediction: pick ${predictedWinner} to win.
 3. Reference the specific players or team strengths. Never mention jersey colors.
 4. Keep it to 2–3 sharp, highly readable sentences.
@@ -2662,12 +3039,14 @@ STRICT COMMISSIONER GUIDELINES:
   let previewText = '';
   let previewAngle = 'Elo Differential';
   try {
-    const cleaned = geminiRes.text.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    previewText = parsed.preview || cleaned;
-    previewAngle = parsed.previewAngle || 'Elo Differential';
+    const parsed = parseJsonObject(geminiRes.text);
+    previewText = String(parsed.preview || '').trim();
+    previewAngle = String(parsed.previewAngle || 'Elo Differential').trim();
   } catch (e) {
-    previewText = geminiRes.text.replace(/[{}"]/g, '').trim();
+    throw new functions.https.HttpsError('internal', `Failed to parse fixture preview JSON (${geminiRes.modelUsed}).`);
+  }
+  if (!previewText) {
+    throw new functions.https.HttpsError('internal', 'Fixture preview returned empty text.');
   }
 
   return {
@@ -2693,9 +3072,18 @@ exports.saveFixture = functions.https.onCall(async (data, context) => {
   const preview = data && data.preview ? String(data.preview).trim() : null;
   const previewAngle = data && data.previewAngle ? String(data.previewAngle).trim() : null;
   const predictedWinner = data && data.predictedWinner ? String(data.predictedWinner).trim() : null;
-  const predictedWinnerOdds = data && data.predictedWinnerOdds ? Number(data.predictedWinnerOdds) : null;
+  const rawOdds = (data && data.predictedWinnerOdds !== undefined && data.predictedWinnerOdds !== null) ? Number(data.predictedWinnerOdds) : null;
+  const predictedWinnerOdds = (rawOdds !== null && Number.isFinite(rawOdds)) ? rawOdds : null;
   const predictionModel = data && data.predictionModel ? String(data.predictionModel).trim() : null;
   const dateRaw = data && data.date ? data.date : null;
+
+  const allowedStatuses = ['draft', 'scheduled', 'played', 'archived'];
+  if (!allowedStatuses.includes(status)) {
+    throw new functions.https.HttpsError('invalid-argument', `Invalid fixture status "${status}".`);
+  }
+  if (!Array.isArray(squads) || squads.length < 2) {
+    throw new functions.https.HttpsError('invalid-argument', 'At least two squads are required.');
+  }
 
   let timestamp = null;
   if (dateRaw) {
@@ -2708,8 +3096,17 @@ exports.saveFixture = functions.https.onCall(async (data, context) => {
 
   const docRef = db.collection('fixtures').doc(fixtureId);
   const existingSnap = await docRef.get();
-  const now = admin.firestore.FieldValue.serverTimestamp();
+  if (existingSnap.exists) {
+    const existingStatus = existingSnap.data().status;
+    if (existingStatus && existingStatus !== 'draft') {
+      throw new functions.https.HttpsError(
+        'failed-precondition',
+        `Cannot overwrite frozen fixture prediction once status is "${existingStatus}".`
+      );
+    }
+  }
 
+  const now = admin.firestore.FieldValue.serverTimestamp();
   const fixtureData = {
     status,
     venue,
@@ -2738,6 +3135,59 @@ exports.saveFixture = functions.https.onCall(async (data, context) => {
   return { ok: true, fixtureId };
 });
 
+function evaluateFixturePrediction(fData, mData) {
+  let winningTeam = null;
+  let actualWinner = null;
+
+  if (mData && mData.type === 'Standard' && Array.isArray(mData.teams) && mData.teams.length >= 2) {
+    const tA = mData.teams[0];
+    const tB = mData.teams[1];
+    if ((tA.score || 0) > (tB.score || 0)) {
+      winningTeam = tA;
+      actualWinner = tA.teamName || 'Squad A';
+    } else if ((tB.score || 0) > (tA.score || 0)) {
+      winningTeam = tB;
+      actualWinner = tB.teamName || 'Squad B';
+    } else {
+      actualWinner = 'Draw';
+    }
+  } else if (mData && Array.isArray(mData.teams) && mData.teams.length > 0) {
+    const r1 = mData.teams.find(t => t.rank === 1) || mData.teams[0];
+    winningTeam = r1;
+    actualWinner = r1.teamName || 'Squad A';
+  }
+
+  let predictionResult = 'wrong';
+  const predName = (fData && fData.predictedWinner) ? String(fData.predictedWinner).trim() : '';
+
+  if (predName && actualWinner && actualWinner !== 'Draw') {
+    const squads = Array.isArray(fData && fData.squads) ? fData.squads : [];
+    const predictedSquad = squads.find(sq => String(sq.name || '').trim().toLowerCase() === predName.toLowerCase());
+    const winPlayers = new Set(Array.isArray(winningTeam && winningTeam.players) ? winningTeam.players : []);
+
+    // Prefer player-ID overlap against the winning match team when squads carry player IDs
+    const squadsHavePlayers = squads.some(sq => Array.isArray(sq.players) && sq.players.length > 0);
+    if (predictedSquad && squadsHavePlayers && winPlayers.size > 0) {
+      let bestSquad = null;
+      let bestOverlap = -1;
+      for (const sq of squads) {
+        const overlap = (sq.players || []).filter(p => winPlayers.has(p)).length;
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestSquad = sq;
+        }
+      }
+      if (bestOverlap > 0 && bestSquad === predictedSquad) {
+        predictionResult = 'correct';
+      }
+    } else if (predName.toLowerCase() === actualWinner.toLowerCase()) {
+      predictionResult = 'correct';
+    }
+  }
+
+  return { actualWinner, predictionResult };
+}
+
 /** 13. Item 42: Resolve Fixture to Match (Evaluate Prediction) */
 exports.resolveFixtureToMatch = functions.https.onCall(async (data, context) => {
   assertOrganizer(context);
@@ -2754,51 +3204,36 @@ exports.resolveFixtureToMatch = functions.https.onCall(async (data, context) => 
     throw new functions.https.HttpsError('not-found', 'Fixture not found.');
   }
 
+  const fData = fixtureSnap.data();
+  if (fData.status !== 'scheduled') {
+    throw new functions.https.HttpsError('failed-precondition', `Only scheduled fixtures can be resolved (current status: "${fData.status}").`);
+  }
+
   const matchSnap = await db.collection('matches_v2').doc(matchId).get();
   if (!matchSnap.exists) {
     throw new functions.https.HttpsError('not-found', 'Match document not found.');
   }
 
-  const fData = fixtureSnap.data();
   const mData = matchSnap.data();
-
-  // Determine actual winning team
-  let actualWinner = null;
-  if (mData.type === 'Standard' && mData.teams && mData.teams.length >= 2) {
-    const tA = mData.teams[0];
-    const tB = mData.teams[1];
-    if ((tA.score || 0) > (tB.score || 0)) actualWinner = tA.teamName || 'Squad A';
-    else if ((tB.score || 0) > (tA.score || 0)) actualWinner = tB.teamName || 'Squad B';
-    else actualWinner = 'Draw';
-  } else if (mData.teams && mData.teams.length > 0) {
-    const r1 = mData.teams.find(t => t.rank === 1) || mData.teams[0];
-    actualWinner = r1.teamName || 'Squad A';
-  }
-
-  let predictionResult = 'wrong';
-  if (fData.predictedWinner && actualWinner) {
-    if (fData.predictedWinner.toLowerCase().trim() === actualWinner.toLowerCase().trim()) {
-      predictionResult = 'correct';
-    }
-  }
+  const { actualWinner, predictionResult } = evaluateFixturePrediction(fData, mData);
 
   const now = admin.firestore.FieldValue.serverTimestamp();
-  await db.collection('fixtures').doc(fixtureId).set({
+  await db.collection('fixtures').doc(fixtureId).update({
     status: 'played',
     matchId,
     actualWinner,
     predictionResult,
     resolvedAt: now
-  }, { merge: true });
+  });
 
   // Attach fixture preview and immutable prediction result to the match document
-  await db.collection('matches_v2').doc(matchId).set({
+  await db.collection('matches_v2').doc(matchId).update({
     linkedFixtureId: fixtureId,
     preview: fData.preview || null,
     predictedWinner: fData.predictedWinner || null,
     predictionResult,
     predictionModel: fData.predictionModel || null
-  }, { merge: true });
+  });
 
   return {
     ok: true,
@@ -2819,11 +3254,17 @@ exports.archiveFixture = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError('invalid-argument', 'Fixture ID is required.');
   }
 
+  const docRef = db.collection('fixtures').doc(fixtureId);
+  const snap = await docRef.get();
+  if (!snap.exists) {
+    throw new functions.https.HttpsError('not-found', 'Fixture not found.');
+  }
+
   const now = admin.firestore.FieldValue.serverTimestamp();
-  await db.collection('fixtures').doc(fixtureId).set({
+  await docRef.update({
     status: 'archived',
     archivedAt: now
-  }, { merge: true });
+  });
 
   return { ok: true, fixtureId };
 });
@@ -2832,9 +3273,13 @@ exports.archiveFixture = functions.https.onCall(async (data, context) => {
 exports.saveRoastSettings = functions.https.onCall(async (data, context) => {
   assertAdmin(context);
 
-  const intensity = (data && data.intensity !== undefined) ? Number(data.intensity) : 3;
+  const rawIntensity = (data && data.intensity !== undefined) ? Number(data.intensity) : 3;
+  const intensity = Number.isFinite(rawIntensity) ? Math.min(5, Math.max(1, Math.round(rawIntensity))) : 3;
   const allowProfanity = Boolean(data && data.allowProfanity);
-  const optedOutPlayerIds = Array.isArray(data && data.optedOutPlayerIds) ? data.optedOutPlayerIds : [];
+  const rawOptOut = Array.isArray(data && data.optedOutPlayerIds) ? data.optedOutPlayerIds : [];
+  const optedOutPlayerIds = Array.from(new Set(
+    rawOptOut.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean)
+  ));
 
   const now = admin.firestore.FieldValue.serverTimestamp();
   await db.collection('config').doc('roast_settings').set({
@@ -2847,13 +3292,36 @@ exports.saveRoastSettings = functions.https.onCall(async (data, context) => {
   return { ok: true };
 });
 
+function hasExportedMatchChanged(beforeData, afterData) {
+  if (!beforeData || !afterData) return true;
+  const normDate = (d) => {
+    if (!d) return null;
+    if (typeof d.toMillis === 'function') return d.toMillis();
+    if (typeof d._seconds === 'number') return d._seconds * 1000;
+    if (typeof d.seconds === 'number') return d.seconds * 1000;
+    return String(d);
+  };
+  const project = (m) => JSON.stringify({
+    date: normDate(m.date),
+    location: m.location || null,
+    type: m.type || null,
+    youtubeLink: m.youtubeLink || null,
+    teams: m.teams || []
+  });
+  return project(beforeData) !== project(afterData);
+}
+
 /** 16. Phase 7: Event-driven public league data refresh */
 exports.onMatchWritten = functions
   .runWith({ secrets: ['GITHUB_DISPATCH_TOKEN'] })
   .firestore
   .document('matches_v2/{matchId}')
   .onWrite(async (change, context) => {
-    // Fire-and-forget GitHub repository_dispatch event to refresh public-data/league.json
+    // Skip redundant dispatches when only recap/prediction metadata was added after save
+    if (change.before.exists && change.after.exists && !hasExportedMatchChanged(change.before.data(), change.after.data())) {
+      console.log(`onMatchWritten: only metadata changed for ${context.params.matchId}; skipping GitHub dispatch.`);
+      return;
+    }
     try {
       const token = process.env.GITHUB_DISPATCH_TOKEN || (functions.config().github && functions.config().github.dispatch_token);
       if (!token) {

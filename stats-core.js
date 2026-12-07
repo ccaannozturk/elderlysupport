@@ -398,10 +398,10 @@
           }
       }
 
-      // Nemesis: Opponent lost to most often with played >= MIN_GAMES_PAIR (3)
+      // Nemesis: Opponent lost to most often with played >= MIN_GAMES_PAIR (3) and at least 1 loss
       let nemesis = null;
       Object.entries(opposed).forEach(([oppId, rec]) => {
-          if (rec.played >= MIN_GAMES_PAIR) {
+          if (rec.played >= MIN_GAMES_PAIR && rec.lost > 0) {
               if (!nemesis || rec.lost > nemesis.lost || (rec.lost === nemesis.lost && rec.played > nemesis.played)) {
                   nemesis = {
                       id: oppId,
