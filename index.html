@@ -822,25 +822,6 @@
         </div>
     </div>
 
-    <!-- Disambiguate Player Modal -->
-    <div class="modal fade" id="disambiguateModal" tabindex="-1">
-        <div class="modal-dialog modal-dialog-centered modal-sm">
-            <div class="modal-content bg-dark border-secondary p-3">
-                <div class="modal-header border-secondary pb-2">
-                    <h6 class="modal-title fw-bold text-white"><i class="fas fa-user-check text-warning me-2"></i>Select Player</h6>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body pt-3">
-                    <p class="small text-muted mb-3" id="disambiguatePrompt">Multiple matches found. Choose one:</p>
-                    <div id="disambiguateCandidates" class="d-grid gap-2 mb-3"></div>
-                    <div class="border-top border-secondary pt-2 text-end">
-                        <button type="button" class="btn btn-sm btn-outline-secondary w-100" id="disambiguateCreateNewBtn">Create New Player Instead</button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <!-- Create New Player Modal -->
     <div class="modal fade" id="createPlayerModal" tabindex="-1">
         <div class="modal-dialog modal-dialog-centered">
@@ -1108,7 +1089,7 @@
                                 <div id="roastOptOutContainer" class="p-2 rounded bg-body border border-secondary" style="max-height: 150px; overflow-y: auto;"></div>
                             </div>
 
-                            <button class="btn btn-primary btn-sm fw-bold w-100 py-2" onclick="saveRoastSettingsHandler()">
+                            <button class="btn btn-primary btn-sm fw-bold w-100 py-2" id="saveRoastSettingsBtn" onclick="saveRoastSettingsHandler()">
                                 <span id="saveSettingsSpinner" class="spinner-border spinner-border-sm d-none me-1"></span>
                                 <i class="fas fa-save me-1"></i>Save Roast Settings
                             </button>
@@ -1161,7 +1142,7 @@
     </div>
 
     <!-- Delete Roast Confirmation Modal -->
-    <div class="modal fade" id="deleteRoastModal" tabindex="-1">
+    <div class="modal fade" id="deleteRoastModal" tabindex="-1" style="z-index: 1065;">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content bg-dark border-danger p-3">
                 <div class="modal-header border-secondary pb-2">
@@ -1175,6 +1156,25 @@
                     <div class="d-flex gap-2">
                         <button type="button" class="btn btn-outline-secondary w-50 btn-sm" data-bs-dismiss="modal">Cancel</button>
                         <button type="button" class="btn btn-danger w-50 btn-sm fw-bold" id="confirmDeleteRoastBtn" onclick="executeDeleteRoast()">Delete Roast</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Disambiguate Player Modal (placed after Roast Studio & elevated so child manual search paints on top) -->
+    <div class="modal fade" id="disambiguateModal" tabindex="-1" style="z-index: 1065;">
+        <div class="modal-dialog modal-dialog-centered modal-sm">
+            <div class="modal-content bg-dark border-secondary p-3">
+                <div class="modal-header border-secondary pb-2">
+                    <h6 class="modal-title fw-bold text-white"><i class="fas fa-user-check text-warning me-2"></i>Select Player</h6>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body pt-3">
+                    <p class="small text-muted mb-3" id="disambiguatePrompt">Multiple matches found. Choose one:</p>
+                    <div id="disambiguateCandidates" class="d-grid gap-2 mb-3"></div>
+                    <div class="border-top border-secondary pt-2 text-end">
+                        <button type="button" class="btn btn-sm btn-outline-secondary w-100" id="disambiguateCreateNewBtn">Create New Player Instead</button>
                     </div>
                 </div>
             </div>

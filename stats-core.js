@@ -88,7 +88,7 @@
       return 1 / (1 + Math.pow(10, (rB - rA) / 400));
   }
 
-  function computeEloRatings(matches) {
+  function computeEloRatings(matches, options = {}) {
       const sorted = [...matches].sort((a, b) => {
           const tA = getMatchTime(a);
           const tB = getMatchTime(b);
@@ -211,11 +211,15 @@
           };
       }).sort((a, b) => b.rawRating - a.rawRating);
 
-      latestEloMap = new Map();
-      sortedList.forEach(item => latestEloMap.set(item.id, item));
-      root.latestEloMap = latestEloMap;   // keep the host's global in step
+      const eloMap = new Map();
+      sortedList.forEach(item => eloMap.set(item.id, item));
 
-      return { ratings, matchCounts, ratingHistory, sortedList };
+      if (!options || options.updateGlobal !== false) {
+          latestEloMap = eloMap;
+          root.latestEloMap = latestEloMap;   // keep the host's global in step
+      }
+
+      return { ratings, matchCounts, ratingHistory, sortedList, eloMap };
   }
 
   function computePlayerStreaksAndForm(matches, targetIdOrName) {

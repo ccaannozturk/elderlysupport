@@ -63,6 +63,7 @@ let activeRoastCandidates = [];
 let activeSelectedRoastAngle = null;
 let currentParsedFixtureSquads = null;
 let roastSettingsState = { intensity: 3, allowProfanity: false, optedOutPlayerIds: [] };
+let roastSettingsLoaded = false;
 let unsubFixtures = null;
 let unsubRoasts = null;
 let communityListenersMode = null; // 'public' | 'admin' — resubscribed on auth change
@@ -355,7 +356,7 @@ function fetchMatches() {
 // Callers pass `year` as a number (renderData) or as a raw select value string
 // (renderCommunityTab). Compare numerically so '2026' and 2026 behave the same.
 function matchesFilter(m, year, month) {
-    const d = m && m.date && m.date.toDate ? m.date.toDate() : null;
+    const d = m && m.date ? (m.date.toDate ? m.date.toDate() : new Date(m.date)) : null;
     if (!d || isNaN(d.getTime())) return false;
     const yMatch = year === 'all' || year === undefined || year === null || d.getFullYear() === parseInt(year, 10);
     const mMatch = month === 'all' || month === undefined || month === null || d.getMonth() === parseInt(month, 10);
@@ -479,7 +480,7 @@ function newPlayerIdFor(name) {
     return id;
 }
 
-function resolvePlayerInput(rawInput, teamKey) {
+function resolvePlayerInput(rawInput, teamKey, placedIdsOverride = null) {
     if (!rawInput) return null;
     // Strip role annotations: (R), (Ref), (Referee), (GK), (c), etc.
     let clean = rawInput.replace(/\s*\((?:r|ref|referee|gk|keeper|c|captain|sub)\)/gi, '').trim();
@@ -488,7 +489,7 @@ function resolvePlayerInput(rawInput, teamKey) {
     const lower = clean.toLowerCase();
 
     // Placed on ANY team, this one included: a player can't appear twice in a match
-    const placedIds = getCurrentlyPlacedPlayerIds();
+    const placedIds = placedIdsOverride || getCurrentlyPlacedPlayerIds();
     const allRegistered = Array.from(playersRegistry.values());
     const availablePlayers = allRegistered.filter(p => !placedIds.has(p.id));
 
@@ -500,7 +501,13 @@ function resolvePlayerInput(rawInput, teamKey) {
 
     if (exactAll.length > 0 && exactMatches.length === 0) {
         const p = exactAll[0];
-        return { status: 'placed', id: p.id, displayName: p.displayName, rawInput: clean, placedTeam: getPlacedTeamForPlayer(p.id) };
+        return {
+            status: 'placed',
+            id: p.id,
+            displayName: p.displayName,
+            rawInput: clean,
+            placedTeam: placedIdsOverride ? 'another squad' : getPlacedTeamForPlayer(p.id)
+        };
     }
 
     if (exactMatches.length === 1 && exactAll.length === 1) {
@@ -745,23 +752,31 @@ window.setTournRank = (teamKey, rank) => {
     if (rankInput) rankInput.value = rank;
     if (ptsInput) ptsInput.value = pts;
 
-    // Enforce uniqueness across TournA, TournB, TournC
+    // Enforce uniqueness across TournA, TournB, TournC:
+    // collect all non-colliding ranks BEFORE assigning colliding teams so 3 teams stay a {1,2,3} permutation
     const allTournKeys = ['TournA', 'TournB', 'TournC'];
     const otherKeys = allTournKeys.filter(k => k !== teamKey);
-    const usedRanks = [rank];
+    const usedRanks = new Set([rank]);
+    const collidingKeys = [];
 
     otherKeys.forEach(k => {
         const otherRankInput = document.getElementById(`rank${k}`);
-        if (otherRankInput && parseInt(otherRankInput.value) === rank) {
-            const available = [1, 2, 3].filter(r => !usedRanks.includes(r));
-            const newRank = available[0] || 3;
-            usedRanks.push(newRank);
-            otherRankInput.value = newRank;
-            const otherPtsInput = document.getElementById(`pts${k}`);
-            if (otherPtsInput) otherPtsInput.value = ptsMap[newRank];
-        } else if (otherRankInput) {
-            usedRanks.push(parseInt(otherRankInput.value));
+        const curVal = otherRankInput ? parseInt(otherRankInput.value, 10) : NaN;
+        if (!otherRankInput || curVal === rank || ![1, 2, 3].includes(curVal) || usedRanks.has(curVal)) {
+            collidingKeys.push(k);
+        } else {
+            usedRanks.add(curVal);
         }
+    });
+
+    const available = [1, 2, 3].filter(r => !usedRanks.has(r));
+    collidingKeys.forEach((k, idx) => {
+        const newRank = available[idx] !== undefined ? available[idx] : 3;
+        usedRanks.add(newRank);
+        const otherRankInput = document.getElementById(`rank${k}`);
+        if (otherRankInput) otherRankInput.value = newRank;
+        const otherPtsInput = document.getElementById(`pts${k}`);
+        if (otherPtsInput) otherPtsInput.value = ptsMap[newRank];
     });
 
     allTournKeys.forEach(k => {
@@ -830,7 +845,7 @@ function setupGeminiKeyForm() {
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!isOrganizer(currentUser)) return alert("Organizer access required.");
+        if (!isSuperAdmin(currentUser)) return alert("The AI key and model are owner-only.");
 
         const apiKeyInput = document.getElementById('inputGeminiApiKey');
         const apiKey = (apiKeyInput ? apiKeyInput.value : '').trim();
@@ -911,7 +926,7 @@ window.openGeminiSettings = async () => {
 };
 
 window.testGeminiConnectionHandler = async () => {
-    if (!isOrganizer(currentUser)) return alert("Organizer access required.");
+    if (!isSuperAdmin(currentUser)) return alert("The AI key and model are owner-only.");
 
     const spinner = document.getElementById('testConnSpinner');
     const icon = document.getElementById('testConnIcon');
@@ -965,7 +980,7 @@ window.testGeminiConnectionHandler = async () => {
 };
 
 window.onSelectModel = async (modelId) => {
-    if (!currentUser || !modelId) return;
+    if (!isSuperAdmin(currentUser) || !modelId) return;
     updatePaidWarning(modelId);
     try {
         const setModelFn = functions.httpsCallable('setGeminiModel');
@@ -1225,7 +1240,7 @@ function fallbackLocalParser(text) {
         for (let i = 0; i < 6; i += 2) {
             const h = remainingLines[i];
             const p = remainingLines[i+1] || '';
-            const color = extractColor(h) || (i === 0 ? 'yellow' : (i === 1 ? 'blue' : 'red'));
+            const color = extractColor(h) || (i === 0 ? 'yellow' : (i === 2 ? 'blue' : 'red'));
             teams.push({
                 name: cleanTeamName(h) || `Team ${i/2+1}`,
                 color: color,
@@ -1366,8 +1381,10 @@ function renderRollingPpgSvg(rollingHistory) {
  */
 function computeMostImproved(matches, filterYear, filterMonth) {
     // Current/active month
-    let targetYear = filterYear === 'all' ? new Date().getFullYear() : parseInt(filterYear);
-    let targetMonth = filterMonth === 'all' ? new Date().getMonth() : parseInt(filterMonth);
+    let targetYear = (!filterYear || filterYear === 'all') ? parseInt(latestYearInMatches(matches), 10) : parseInt(filterYear, 10);
+    if (isNaN(targetYear)) targetYear = new Date().getFullYear();
+    let targetMonth = (!filterMonth || filterMonth === 'all') ? new Date().getMonth() : parseInt(filterMonth, 10);
+    if (isNaN(targetMonth) || targetMonth < 0 || targetMonth > 11) targetMonth = new Date().getMonth();
 
     const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -1412,6 +1429,7 @@ function computeMostImproved(matches, filterYear, filterMonth) {
             const aData = allTimeStats[pId];
             const aPpg = aData && aData.games > 0 ? (aData.pts / aData.games) : mPpg;
             const delta = mPpg - aPpg;
+            if (delta <= 0) return;
 
             candidates.push({
                 id: pId,
@@ -1491,7 +1509,7 @@ function updateFilterVisibility() {
 function renderData() {
     const fYear = document.getElementById('filterYear');
     const fMonth = document.getElementById('filterMonth');
-    const year = fYear ? (fYear.value === 'all' ? 'all' : parseInt(fYear.value)) : 2026;
+    const year = fYear ? (fYear.value === 'all' ? 'all' : parseInt(fYear.value, 10)) : parseInt(latestYearInMatches(allMatches), 10);
     const month = fMonth ? fMonth.value : 'all';
 
     const filtered = allMatches.filter(m => matchesFilter(m, year, month));
@@ -1650,16 +1668,18 @@ function renderMatchesList(filtered) {
     const fYear = document.getElementById('filterYear');
     const fMonth = document.getElementById('filterMonth');
     const isMonthFiltered = (fMonth && fMonth.value !== 'all');
-    const isAllTime = !isMonthFiltered;
-    const activeQualifier = isAllTime ? MIN_APPEARANCES_PPG : minAppearancesForPeriod(filtered.length, false);
+    const isYearFiltered = Boolean(fYear && fYear.value && fYear.value !== 'all');
+    const isAllTime = !isYearFiltered && !isMonthFiltered;
+    const activeQualifier = minAppearancesForPeriod(filtered.length, isAllTime);
 
     let startEloRatings = {};
     let endEloRatings = {};
     let endEloMatchCounts = {};
 
-    if (isMonthFiltered && filtered.length > 0) {
-        const selectedYear = fYear && fYear.value !== 'all' ? parseInt(fYear.value) : 2026;
-        const selectedMonth = parseInt(fMonth.value);
+    const showMonthlyEloDelta = isMonthFiltered && isYearFiltered && filtered.length > 0;
+    if (showMonthlyEloDelta) {
+        const selectedYear = parseInt(fYear.value, 10);
+        const selectedMonth = parseInt(fMonth.value, 10);
 
         // Matches strictly before this month
         const matchesBeforeMonth = allMatches.filter(m => {
@@ -1681,8 +1701,8 @@ function renderMatchesList(filtered) {
             return false;
         });
 
-        const startEloData = computeEloRatings(matchesBeforeMonth);
-        const endEloData = computeEloRatings(matchesUpToMonthEnd);
+        const startEloData = computeEloRatings(matchesBeforeMonth, { updateGlobal: false });
+        const endEloData = computeEloRatings(matchesUpToMonthEnd, { updateGlobal: false });
         startEloRatings = startEloData.ratings || {};
         endEloRatings = endEloData.ratings || {};
         endEloMatchCounts = endEloData.matchCounts || {};
@@ -1697,7 +1717,7 @@ function renderMatchesList(filtered) {
             let rawEloVal = STARTING_ELO;
             let eloBadge = '';
 
-            if (isMonthFiltered) {
+            if (showMonthlyEloDelta) {
                 const endR = Math.round(endEloRatings[p.id] !== undefined ? endEloRatings[p.id] : STARTING_ELO);
                 const startR = Math.round(startEloRatings[p.id] !== undefined ? startEloRatings[p.id] : STARTING_ELO);
                 const delta = endR - startR;
@@ -1778,7 +1798,9 @@ function renderMatchesList(filtered) {
             qualified.forEach((p, i) => { tbody.innerHTML += rowHtml(p, i + 1, i, false); });
 
             if(unqualified.length) {
-                const dividerLabel = isAllTime ? `FEWER THAN 10 APPEARANCES (ALL-TIME)` : `FEWER THAN ${activeQualifier} APPEARANCES THIS MONTH`;
+                const dividerLabel = isAllTime
+                    ? `FEWER THAN ${activeQualifier} APPEARANCES (ALL-TIME)`
+                    : (isMonthFiltered ? `FEWER THAN ${activeQualifier} APPEARANCES THIS MONTH` : `FEWER THAN ${activeQualifier} APPEARANCES THIS SEASON`);
                 tbody.innerHTML += `<tr><td colspan="9" class="text-center text-muted small py-2 border-top border-secondary" style="letter-spacing:1px">${dividerLabel}</td></tr>`;
                 unqualified.forEach((p, i) => { tbody.innerHTML += rowHtml(p, '-', i, true); });
             }
@@ -1797,7 +1819,7 @@ function generateInsights(matches) {
     // Filter context
     const fYear = document.getElementById('filterYear');
     const fMonth = document.getElementById('filterMonth');
-    const year = fYear ? fYear.value : '2026';
+    const year = fYear ? fYear.value : latestYearInMatches(allMatches);
     const month = fMonth ? fMonth.value : 'all';
 
     // 1. Elo Ratings & Optimal Lineup (Item 16 & 22)
@@ -1866,8 +1888,8 @@ function generateInsights(matches) {
         </div>
     </div>` : '';
 
-    // B. Power Rankings (Elo) Leaderboard
-    const powerRankingsRows = eloData.sortedList.slice(0, 10).map((p, idx) => {
+    // B. Power Rankings (Elo) Leaderboard (exclude provisional <5 cap players)
+    const powerRankingsRows = eloData.sortedList.filter(p => !p.isProvisional).slice(0, 10).map((p, idx) => {
         const provBadge = p.isProvisional ? `<span class="badge-provisional ms-2">? Provisional (${p.matches}/${MIN_GAMES_RANKED_ELO})</span>` : '';
         return `
         <tr style="cursor:pointer" onclick="openPlayerStats(${jsq(p.id)})">
@@ -1897,7 +1919,7 @@ function generateInsights(matches) {
                 </div>
                 <div class="d-flex justify-content-between align-items-center mt-1 text-muted small font-monospace" style="font-size:0.72rem; padding-left:18px;">
                     <span>${d.played} games together</span>
-                    <span>${d.won}W – ${d.played - d.won}L</span>
+                    <span>${d.won}W – ${d.drawn}D – ${d.lost}L</span>
                 </div>
             </div>`;
         }).join('');
@@ -2135,25 +2157,33 @@ window.openPlayerStats = (targetIdOrName) => {
 
     const fYear = document.getElementById('filterYear');
     const fMonth = document.getElementById('filterMonth');
-    const year = fYear ? (fYear.value === 'all' ? 'all' : parseInt(fYear.value)) : 2026;
+    const year = fYear ? (fYear.value === 'all' ? 'all' : parseInt(fYear.value, 10)) : parseInt(latestYearInMatches(allMatches), 10);
     const month = fMonth ? fMonth.value : 'all';
 
     const matchesPlayer = (p) => {
         if (!p) return false;
-        if (p === targetIdOrName) return true;
-        if (playersRegistry.has(targetIdOrName)) {
-            const reg = playersRegistry.get(targetIdOrName);
+        if (p === resolvedTargetId || p === targetIdOrName) return true;
+        if (playersRegistry.has(resolvedTargetId)) {
+            const reg = playersRegistry.get(resolvedTargetId);
             if (p === reg.id || p.toLowerCase() === reg.displayName.toLowerCase()) return true;
             if ((reg.aliases || []).map(a => a.toLowerCase()).includes(p.toLowerCase())) return true;
         }
-        return p.toLowerCase() === targetIdOrName.toLowerCase();
+        return p.toLowerCase() === String(resolvedTargetId).toLowerCase();
     };
 
-    const pMatches = allMatches.filter(m => matchesFilter(m, year, month)).filter(m => 
-        (m.teams||[]).some(t => (t.players||[]).some(matchesPlayer))
-    );
+    const activeTab = document.querySelector('#myTab .nav-link.active');
+    const activeTarget = activeTab ? activeTab.getAttribute('data-bs-target') : '#matches';
+    const filterActive = (activeTarget === '#matches' || activeTarget === '#leaderboard');
 
-    if(pMatches.length === 0) return;
+    const playerAllMatches = allMatches.filter(m =>
+        (m.teams || []).some(t => (t.players || []).some(matchesPlayer))
+    );
+    let pMatches = filterActive
+        ? playerAllMatches.filter(m => matchesFilter(m, year, month))
+        : playerAllMatches;
+    if (pMatches.length === 0) pMatches = playerAllMatches;
+
+    if (pMatches.length === 0) return;
 
     let w=0, played=0, standardPlayed=0, pts=0, totalGF=0, totalGA=0;
     let monthly = {};
@@ -2206,7 +2236,7 @@ window.openPlayerStats = (targetIdOrName) => {
     const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
 
     // Stage D Computations for this player
-    const targetPlayerId = playersRegistry.has(targetIdOrName) ? playersRegistry.get(targetIdOrName).id : targetIdOrName;
+    const targetPlayerId = playersRegistry.has(resolvedTargetId) ? playersRegistry.get(resolvedTargetId).id : resolvedTargetId;
     const streaksData = computePlayerStreaksAndForm(allMatches, targetPlayerId);
     const rivalryData = computeNemesisAndRivalry(allMatches, targetPlayerId);
     const attendanceAll = computeAttendanceAndMilestones(allMatches);
@@ -2349,7 +2379,7 @@ window.openPlayerStats = (targetIdOrName) => {
         ${monthRows}`;
     }
     const modalEl = document.getElementById('playerStatsModal');
-    if(modalEl) new bootstrap.Modal(modalEl).show();
+    if (modalEl && typeof bootstrap !== 'undefined') bootstrap.Modal.getOrCreateInstance(modalEl).show();
 };
 
 function updateSaveButtonState() {
@@ -2435,7 +2465,7 @@ window.openDisambiguateModal = (k, idx) => {
     }
 
     const modalEl = document.getElementById('disambiguateModal');
-    if (modalEl) new bootstrap.Modal(modalEl).show();
+    if (modalEl && typeof bootstrap !== 'undefined') bootstrap.Modal.getOrCreateInstance(modalEl).show();
 };
 
 window.filterDisambiguateRoster = (query) => {
@@ -2498,8 +2528,13 @@ window.openCreatePlayerModal = (rawInput, teamKey, index = null, top3 = []) => {
         }
     }
 
+    const suggestedBox = document.getElementById('suggestedAliasesBox');
+    if (suggestedBox) suggestedBox.classList.add('d-none');
+    const suggestedList = document.getElementById('suggestedAliasesList');
+    if (suggestedList) suggestedList.innerHTML = '';
+
     const modalEl = document.getElementById('createPlayerModal');
-    if (modalEl) new bootstrap.Modal(modalEl).show();
+    if (modalEl && typeof bootstrap !== 'undefined') bootstrap.Modal.getOrCreateInstance(modalEl).show();
 };
 
 window.selectClosestCandidate = (playerId) => {
@@ -2856,9 +2891,15 @@ window.cancelEditMode = () => {
     const saveBtn = document.getElementById('saveBtn'); if(saveBtn) saveBtn.classList.replace('btn-warning','btn-light');
     const cancelBtn = document.getElementById('cancelEditBtn'); if(cancelBtn) cancelBtn.classList.add('d-none');
     document.getElementById('editMatchId').value=""; document.getElementById('addMatchForm').reset();
+    const dDate = document.getElementById('matchDate');
+    if (dDate) dDate.valueAsDate = new Date();
     window.activeLinkedFixtureId = null; // an abandoned "Record result" must not link the next save
     selectedPlayers={A:[],B:[],TournA:[],TournB:[],TournC:[]}; ['A','B','TournA','TournB','TournC'].forEach(k=>renderList(k)); 
     document.querySelectorAll('.border input[type="number"]').forEach(i=>i.value="");
+    setTournRank('TournA', 1);
+    setTournRank('TournB', 2);
+    setTournRank('TournC', 3);
+    toggleMatchType();
     renderRosterGrid();
 };
 
@@ -2921,7 +2962,7 @@ function setupEnterKeys() {
     ['inputPlayerA','inputPlayerB','inputPlayerTournA','inputPlayerTournB','inputPlayerTournC'].forEach(id => { 
         const el = document.getElementById(id); 
         if(el) { 
-            el.addEventListener('keypress', e => {
+            el.addEventListener('keydown', e => {
                 if(e.key==='Enter') {
                     e.preventDefault();
                     addPlayer(id.replace('inputPlayer',''));
@@ -2931,8 +2972,12 @@ function setupEnterKeys() {
                 const listId = el.getAttribute('list'); 
                 const listEl = document.getElementById(listId); 
                 if (listEl) { 
+                    const val = el.value.trim();
+                    if (!val) return;
                     const options = Array.from(listEl.options).map(opt => opt.value); 
-                    if (options.includes(el.value.trim())) { 
+                    const hasLongerPrefixMatch = options.some(opt => opt !== val && opt.toLowerCase().startsWith(val.toLowerCase()));
+                    const pickedFromDatalist = (e.inputType === 'insertReplacementText' || e.inputType === undefined);
+                    if (options.includes(val) && (!hasLongerPrefixMatch || pickedFromDatalist)) { 
                         addPlayer(id.replace('inputPlayer','')); 
                     } 
                 } 
@@ -3345,7 +3390,7 @@ function resolvePlayerIdentifier(targetIdOrName, registry = playersRegistry) {
 }
 
 let deepLinkHandled = false;
-function handleDeepLinks() {
+async function handleDeepLinks() {
     if (deepLinkHandled) return;
     const params = new URLSearchParams(window.location.search);
 
@@ -3357,9 +3402,10 @@ function handleDeepLinks() {
 
     if (playerParam) {
         deepLinkHandled = true;
+        await waitFor(() => playersRegistry.size > 0 && allMatches.length > 0, 5000);
         const resolvedId = resolvePlayerIdentifier(playerParam);
         if (resolvedId) {
-            setTimeout(() => openPlayerStats(resolvedId), 250);
+            openPlayerStats(resolvedId);
         } else {
             showToast(`Player "${playerParam}" not found.`);
         }
@@ -3369,16 +3415,21 @@ function handleDeepLinks() {
         if (triggerTab && typeof bootstrap !== 'undefined') {
             bootstrap.Tab.getOrCreateInstance(triggerTab).show();
         }
-        setTimeout(() => {
-            const card = document.getElementById(`match-${matchParam}`);
-            if (card) {
-                card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                card.classList.add('border-warning');
-                setTimeout(() => card.classList.remove('border-warning'), 3000);
-            } else {
-                showToast('Match record not found.');
-            }
-        }, 300);
+        await waitFor(() => allMatches.length > 0, 5000);
+        let card = document.getElementById(`match-${matchParam}`);
+        if (!card && allMatches.some(m => m.id === matchParam)) {
+            const fYear = document.getElementById('filterYear');
+            const fMonth = document.getElementById('filterMonth');
+            if (fYear) fYear.value = 'all';
+            if (fMonth) fMonth.value = 'all';
+            renderData();
+            card = document.getElementById(`match-${matchParam}`);
+        }
+        if (card) {
+            highlightCard(card);
+        } else {
+            showToast('Match record not found.');
+        }
     } else if (roastParam) {
         // copyShareLink('roast', ...) has always produced these URLs; nothing
         // used to read them, so a shared roast link just landed on the homepage.
@@ -3389,9 +3440,12 @@ function handleDeepLinks() {
         openSharedFixture(fixtureParam);
     } else if (tabParam) {
         deepLinkHandled = true;
-        const triggerTab = document.querySelector(`[data-bs-target="#${tabParam}"]`);
-        if (triggerTab && typeof bootstrap !== 'undefined') {
-            bootstrap.Tab.getOrCreateInstance(triggerTab).show();
+        const allowedTabs = new Set(['matches', 'schedule', 'leaderboard', 'insights', 'community', 'admin']);
+        if (allowedTabs.has(tabParam)) {
+            const triggerTab = document.querySelector(`[data-bs-target="#${tabParam}"]`);
+            if (triggerTab && typeof bootstrap !== 'undefined') {
+                bootstrap.Tab.getOrCreateInstance(triggerTab).show();
+            }
         }
     }
 }
@@ -3510,18 +3564,18 @@ function computeWeeklyPowerRankings(matches, customCutoffDate = null, customLate
         return d > cutoffDate && d <= latestDate;
     });
 
-    // 1. Compute Elo as of latestDate
+    // 1. Compute Elo as of latestDate (do not overwrite global latestEloMap)
     const currentEloData = computeEloRatings(sorted.filter(m => {
         const d = m.date.toDate ? m.date.toDate() : new Date(m.date);
         return d <= latestDate;
-    }));
+    }), { updateGlobal: false });
 
-    // 2. Compute Elo as of cutoffDate
+    // 2. Compute Elo as of cutoffDate (do not overwrite global latestEloMap)
     const prevMatches = sorted.filter(m => {
         const d = m.date.toDate ? m.date.toDate() : new Date(m.date);
         return d <= cutoffDate;
     });
-    const prevEloData = computeEloRatings(prevMatches);
+    const prevEloData = computeEloRatings(prevMatches, { updateGlobal: false });
 
     // Map previous ranks among players who had >= MIN_GAMES_RANKED_ELO (5) at cutoff
     const prevRanked = [...(prevEloData.sortedList || [])]
@@ -3707,7 +3761,8 @@ function computeMonthlyAwards(matches, year, month, careerMatches = null) {
         } else {
             m.teams.forEach(t => {
                 const pts = t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0));
-                (t.players || []).forEach(p => {
+                const pList = t.players || [];
+                pList.forEach(p => {
                     if (!monthPlayerStats[p]) monthPlayerStats[p] = { id: p, name: getPlayerDisplayName(p), played: 0, won: 0, drawn: 0, lost: 0, pts: 0 };
                     monthPlayerStats[p].played++;
                     monthPlayerStats[p].pts += pts;
@@ -3715,20 +3770,35 @@ function computeMonthlyAwards(matches, year, month, careerMatches = null) {
                     else if (pts === 1) monthPlayerStats[p].drawn++;
                     else monthPlayerStats[p].lost++;
                 });
+
+                const sortedP = [...pList].sort();
+                for (let i = 0; i < sortedP.length; i++) {
+                    for (let j = i + 1; j < sortedP.length; j++) {
+                        const key = `${sortedP[i]}__${sortedP[j]}`;
+                        if (!monthDuos[key]) monthDuos[key] = { p1: sortedP[i], p2: sortedP[j], played: 0, won: 0 };
+                        monthDuos[key].played++;
+                        if (pts >= 3) monthDuos[key].won++;
+                    }
+                }
             });
         }
     });
 
-    // Career player stats for baseline
+    // Career player stats & debut timestamp for baseline
     const careerStats = {};
     allM.forEach(m => {
-        if (!m.teams) return;
+        if (!m.teams || m.teams.length < 2) return;
+        const md = m.date ? (m.date.toDate ? m.date.toDate() : new Date(m.date)) : null;
+        const mMs = (md && !isNaN(md.getTime())) ? md.getTime() : null;
         m.teams.forEach(t => {
-            const pts = m.type === 'Standard' ? (t.score > (m.teams[0] === t ? m.teams[1].score : m.teams[0].score) ? 3 : (t.score === (m.teams[0] === t ? m.teams[1].score : m.teams[0].score) ? 1 : 0)) : (t.points !== undefined ? t.points : (t.rank === 1 ? 3 : 0));
+            const pts = m.type === 'Standard' ? (t.score > (m.teams[0] === t ? m.teams[1].score : m.teams[0].score) ? 3 : (t.score === (m.teams[0] === t ? m.teams[1].score : m.teams[0].score) ? 1 : 0)) : (t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0)));
             (t.players || []).forEach(p => {
-                if (!careerStats[p]) careerStats[p] = { played: 0, pts: 0 };
+                if (!careerStats[p]) careerStats[p] = { played: 0, pts: 0, firstMs: null };
                 careerStats[p].played++;
                 careerStats[p].pts += pts;
+                if (mMs !== null && (careerStats[p].firstMs === null || mMs < careerStats[p].firstMs)) {
+                    careerStats[p].firstMs = mMs;
+                }
             });
         });
     });
@@ -3854,9 +3924,14 @@ function computeMonthlyAwards(matches, year, month, careerMatches = null) {
         }
     ]);
 
-    // 5. Ghost of the Month (regular who missed the most)
+    // 5. Ghost of the Month (regular who had already debuted by that month and missed the most)
+    const parsedYear = year !== 'all' ? parseInt(year, 10) : NaN;
+    const targetMonthEndMs = (!isNaN(parsedYear) && !isNaN(monthNum))
+        ? new Date(parsedYear, monthNum + 1, 0, 23, 59, 59, 999).getTime()
+        : null;
+
     const mapGhosts = (minCaps) => Object.entries(careerStats)
-        .filter(([, c]) => c.played >= minCaps)
+        .filter(([, c]) => c.played >= minCaps && (targetMonthEndMs === null || c.firstMs === null || c.firstMs <= targetMonthEndMs))
         .map(([pId, c]) => {
             const mPlayed = monthPlayerStats[pId] ? monthPlayerStats[pId].played : 0;
             return {
@@ -3991,6 +4066,12 @@ function chemSortedIds() {
     if (chemState.sort === 'chem') {
         return ids.sort((a, b) => {
             const sa = chemPlayerSummary(a), sb = chemPlayerSummary(b);
+            if (chemState.metric === 'ppg') {
+                return (sb.avgPpg === null ? -1 : sb.avgPpg) - (sa.avgPpg === null ? -1 : sa.avgPpg);
+            }
+            if (chemState.metric === 'games') {
+                return sb.games - sa.games;
+            }
             return (sb.avgWr === null ? -1 : sb.avgWr) - (sa.avgWr === null ? -1 : sa.avgWr);
         });
     }
@@ -4082,8 +4163,22 @@ function chemPlayerListHtml() {
     const ids = chemSortedIds();
     const rows = ids.map(id => {
         const s = chemPlayerSummary(id);
-        const val = s.avgWr === null ? '—' : `${s.avgWr}%`;
-        const klass = s.avgWr === null ? 'avg' : (s.avgWr >= 65 ? 'good' : (s.avgWr <= 35 ? 'bad' : 'avg'));
+        let val = '—';
+        let klass = 'avg';
+        if (chemState.metric === 'ppg') {
+            if (s.avgPpg !== null) {
+                val = s.avgPpg.toFixed(2);
+                klass = s.avgPpg >= 1.85 ? 'good' : (s.avgPpg <= 1.15 ? 'bad' : 'avg');
+            }
+        } else if (chemState.metric === 'games') {
+            val = String(s.games);
+            klass = s.games >= 15 ? 'good' : (s.games === 0 ? 'bad' : 'avg');
+        } else {
+            if (s.avgWr !== null) {
+                val = `${s.avgWr}%`;
+                klass = s.avgWr >= 65 ? 'good' : (s.avgWr <= 35 ? 'bad' : 'avg');
+            }
+        }
         return `
         <button type="button" class="chem-focus-row" data-chem-focus="${esc(id)}">
             <span class="chem-focus-name">${esc(getPlayerDisplayName(id))}</span>
@@ -4092,12 +4187,18 @@ function chemPlayerListHtml() {
         </button>`;
     }).join('');
 
+    const subCaption = chemState.metric === 'ppg'
+        ? 'Average points per game with partners above the threshold. Tap a player for their partners.'
+        : (chemState.metric === 'games'
+            ? 'Total games played with partners above the threshold. Tap a player for their partners.'
+            : 'Average win rate with partners above the threshold. Tap a player for their partners.');
+
     return `
         <div class="chem-focus-list">${rows}</div>
         <button type="button" class="btn btn-sm btn-outline-info w-100 mt-2" data-chem-action="show-grid">
             <i class="fas fa-table-cells me-1"></i>Show full grid
         </button>
-        <small class="text-muted d-block mt-2" style="font-size:0.7rem">Average win rate with partners above the threshold. Tap a player for their partners.</small>
+        <small class="text-muted d-block mt-2" style="font-size:0.7rem">${subCaption}</small>
     `;
 }
 
@@ -4171,6 +4272,11 @@ function setupCommunityHandlers() {
     const container = document.getElementById('communityContainer');
     if (!container) return;
     container.addEventListener('click', (e) => {
+        const pill = e.target.closest('.player-pill[data-player-id]');
+        if (pill) {
+            openPlayerStats(pill.dataset.playerId);
+            return;
+        }
         const btn = e.target.closest('.js-share');
         if (!btn) return;
         copyShareLink(btn.dataset.shareType, btn.dataset.shareId, btn.dataset.shareTitle || 'Elderly Support League', e);
@@ -4341,9 +4447,10 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
         for (let i = 0; i < sP.length; i++) {
           for (let j = i + 1; j < sP.length; j++) {
             const key = `${sP[i]}__${sP[j]}`;
-            if (!duoRecords[key]) duoRecords[key] = { p1: sP[i], p2: sP[j], played: 0, won: 0 };
+            if (!duoRecords[key]) duoRecords[key] = { p1: sP[i], p2: sP[j], played: 0, won: 0, drawn: 0 };
             duoRecords[key].played++;
             if (res === 'W') duoRecords[key].won++;
+            else if (res === 'D') duoRecords[key].drawn++;
           }
         }
       });
@@ -4361,12 +4468,14 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
       });
     } else {
       m.teams.forEach(t => {
-        const isWin = (t.rank === 1);
+        const pts = t.points !== undefined ? t.points : (t.rank === 1 ? 3 : (t.rank === 2 ? 1 : 0));
+        const res = pts >= 3 ? 'W' : (pts === 1 ? 'D' : 'L');
         (t.players || []).forEach(p => {
           caps[p] = (caps[p] || 0) + 1;
           lastPlayedDate[p] = mDate;
           if (!currentStreaks[p]) currentStreaks[p] = { w: 0, l: 0, u: 0, winless: 0 };
-          if (isWin) { currentStreaks[p].w++; currentStreaks[p].u++; currentStreaks[p].l = 0; currentStreaks[p].winless = 0; }
+          if (res === 'W') { currentStreaks[p].w++; currentStreaks[p].u++; currentStreaks[p].l = 0; currentStreaks[p].winless = 0; }
+          else if (res === 'D') { currentStreaks[p].w = 0; currentStreaks[p].u++; currentStreaks[p].l = 0; currentStreaks[p].winless++; }
           else { currentStreaks[p].w = 0; currentStreaks[p].u = 0; currentStreaks[p].l++; currentStreaks[p].winless++; }
         });
       });
@@ -4379,8 +4488,8 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
     const t = m.date ? (m.date.toDate ? m.date.toDate().getTime() : new Date(m.date).getTime()) : 0;
     return t < thirtyDaysAgoMs;
   });
-  const eloPrior = computeEloRatings(priorMatches).ratings || {};
-  const eloCurrent = computeEloRatings(sorted).ratings || {};
+  const eloPrior = computeEloRatings(priorMatches, { updateGlobal: false }).ratings || {};
+  const eloCurrent = computeEloRatings(sorted, { updateGlobal: false }).ratings || {};
 
   const candidates = [];
 
@@ -4433,7 +4542,7 @@ function computeRoastAngles(allMatches, playersList, optOutIds = []) {
           targetPlayerName: `${getName(d.p1)} & ${getName(d.p2)}`,
           score,
           facts: `${getName(d.p1)} and ${getName(d.p2)} have won only ${d.won} of their ${d.played} matches together (${wr}% win rate)`,
-          rawMetric: `${d.won}W-${d.played - d.won}L (${wr}%)`
+          rawMetric: `${d.won}W-${d.drawn || 0}D-${d.played - d.won - (d.drawn || 0)}L (${wr}%)`
         });
       }
     }
@@ -4551,7 +4660,7 @@ function noteCommunityFeedError(feed, err) {
 }
 
 function subscribeCommunityCollections() {
-    const mode = isSuperAdmin(currentUser) ? 'admin' : 'public';
+    const mode = isOrganizer(currentUser) ? 'admin' : 'public';
     if (communityListenersMode === mode) return;
     communityListenersMode = mode;
 
@@ -4605,6 +4714,9 @@ function fetchRoasts(mode = 'public') {
 
 window.openRoastStudio = async () => {
     if (!isOrganizer(currentUser)) return alert("Organizer access required.");
+    roastSettingsLoaded = false;
+    const saveSettingsBtn = document.getElementById('saveRoastSettingsBtn');
+    if (saveSettingsBtn) saveSettingsBtn.disabled = true;
     updateCommissionerStatsUI();
     loadRoastCandidates();
     populateFixtureVenueSelect();
@@ -4637,11 +4749,18 @@ window.loadRoastCandidates = async () => {
         const res = await getFn();
         if (res.data && res.data.ok) {
             candidates = res.data.candidates || [];
-            if (res.data.settings) roastSettingsState = res.data.settings;
+            if (res.data.settings) {
+                roastSettingsState = res.data.settings;
+                roastSettingsLoaded = true;
+                loadRoastSettingsUI();
+            }
         }
     } catch (err) {
         const playersList = Array.from(playersRegistry.values());
         candidates = computeRoastAngles(allMatches, playersList, roastSettingsState.optedOutPlayerIds || []);
+    } finally {
+        const saveSettingsBtn = document.getElementById('saveRoastSettingsBtn');
+        if (saveSettingsBtn) saveSettingsBtn.disabled = !roastSettingsLoaded;
     }
 
     activeRoastCandidates = candidates;
@@ -4799,8 +4918,10 @@ function populateFixtureVenueSelect() {
 }
 
 let fixturePasteTimer = null;
+let fixturePasteSeq = 0;
 window.onFixturePasteInput = (val) => {
     clearTimeout(fixturePasteTimer);
+    const mySeq = ++fixturePasteSeq;
     const previewBox = document.getElementById('fixtureSquadsPreview');
     const h2hStrip = document.getElementById('fixtureH2HStrip');
     const btnGen = document.getElementById('btnGenFixturePreview');
@@ -4819,11 +4940,11 @@ window.onFixturePasteInput = (val) => {
     if (btnGen) btnGen.disabled = true;
 
     fixturePasteTimer = setTimeout(async () => {
-        await processFixturePaste(val);
+        await processFixturePaste(val, mySeq);
     }, 350);
 };
 
-async function processFixturePaste(text) {
+async function processFixturePaste(text, seq = ++fixturePasteSeq) {
     const previewBox = document.getElementById('fixtureSquadsPreview');
     const h2hStrip = document.getElementById('fixtureH2HStrip');
     const btnGen = document.getElementById('btnGenFixturePreview');
@@ -4839,6 +4960,8 @@ async function processFixturePaste(text) {
         console.warn("parseLineup unavailable/failed for fixture, using local fallback:", aiErr.message);
         parsed = fallbackLocalParser(text);
     }
+
+    if (seq !== fixturePasteSeq) return; // stale response from superseded edit
 
     if (!parsed || !parsed.teams || parsed.teams.length < 2) {
         if (previewBox) {
@@ -4859,17 +4982,22 @@ async function processFixturePaste(text) {
     }
     if (parsed.date) {
         const dInput = document.getElementById('fixtureDateTime');
-        if (dInput && !dInput.value) dInput.value = parsed.date;
+        if (dInput && !dInput.value) {
+            const normDate = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? `${parsed.date}T20:00` : parsed.date;
+            dInput.value = normDate;
+        }
     }
 
     const teamKeys = ['A', 'B', 'C', 'D'];
+    const fixturePlacedIds = new Set();
     currentParsedFixtureSquads = parsed.teams.map((t, sIdx) => {
         const tKey = teamKeys[sIdx] || `T${sIdx+1}`;
         const rawPlayers = t.players || [];
 
         const playerItems = rawPlayers.map(p => {
             const rawToken = (p.rawName || p.playerId || '').trim();
-            if (p.playerId && p.confidence >= 0.9 && playersRegistry.has(p.playerId)) {
+            if (p.playerId && p.confidence >= 0.9 && playersRegistry.has(p.playerId) && !fixturePlacedIds.has(p.playerId)) {
+                fixturePlacedIds.add(p.playerId);
                 return {
                     status: 'resolved',
                     id: p.playerId,
@@ -4877,8 +5005,9 @@ async function processFixturePaste(text) {
                     rawInput: rawToken || playersRegistry.get(p.playerId).displayName
                 };
             }
-            const res = resolvePlayerInput(rawToken, tKey);
+            const res = resolvePlayerInput(rawToken, tKey, fixturePlacedIds);
             if (res && res.status === 'resolved') {
+                fixturePlacedIds.add(res.id);
                 return {
                     status: 'resolved',
                     id: res.id,
@@ -5148,7 +5277,7 @@ window.openFixtureManualSearch = (sIdx, pIdx, rawName) => {
     }
 
     const modalEl = document.getElementById('disambiguateModal');
-    if (modalEl) new bootstrap.Modal(modalEl).show();
+    if (modalEl && typeof bootstrap !== 'undefined') bootstrap.Modal.getOrCreateInstance(modalEl).show();
 };
 
 window.filterFixtureRosterSearch = (query) => {
@@ -5223,6 +5352,13 @@ window.executeGenerateFixturePreview = async () => {
 
 window.publishCurrentFixture = async () => {
     if (!currentDraftPreviewData) return;
+    const dInput = document.getElementById('fixtureDateTime');
+    if (dInput && !dInput.value && !currentDraftPreviewData.date) {
+        return alert('Please choose a fixture date and time before publishing.');
+    }
+
+    const pubBtn = document.querySelector('#fixtureDraftReviewCard .btn-success');
+    if (pubBtn) pubBtn.disabled = true;
 
     try {
         // Permanently register any newly added debutant players to Firestore players_v2
@@ -5272,6 +5408,8 @@ window.publishCurrentFixture = async () => {
         onFixturePasteInput('');
     } catch (err) {
         alert("Failed to publish fixture: " + err.message);
+    } finally {
+        if (pubBtn) pubBtn.disabled = false;
     }
 };
 
@@ -5294,8 +5432,9 @@ function renderExistingFixturesList() {
         const isScheduled = f.status === 'scheduled';
         const isPlayed = f.status === 'played';
         const dateStr = f.date ? formatDate(f.date.toDate ? f.date.toDate() : new Date(f.date)) : 'Upcoming';
-        const sq1Names = (f.squads?.[0]?.players || []).map(getPlayerDisplayName).join(', ');
-        const sq2Names = (f.squads?.[1]?.players || []).map(getPlayerDisplayName).join(', ');
+        const squadsLine = (f.squads || [])
+            .map(sq => (sq.players || []).map(getPlayerDisplayName).join(', '))
+            .join(' vs ');
 
         let statusBadge = `<span class="badge bg-secondary font-monospace">${esc(f.status)}</span>`;
         if (isScheduled) statusBadge = `<span class="badge bg-info text-dark font-monospace fw-bold">SCHEDULED</span>`;
@@ -5364,9 +5503,9 @@ function renderPublishedRoastsList() {
                     </div>
                     <small class="text-muted d-block fst-italic" style="font-size:0.75rem; overflow-wrap:anywhere">"${esc(r.roastText || '')}"</small>
                 </div>
-                <button class="btn btn-sm btn-outline-danger py-1 px-2 js-delete-roast" data-roast-id="${esc(r.id)}" style="font-size:0.75rem" title="Delete roast">
+                ${isSuperAdmin(currentUser) ? `<button class="btn btn-sm btn-outline-danger py-1 px-2 js-delete-roast" data-roast-id="${esc(r.id)}" style="font-size:0.75rem" title="Delete roast">
                     <i class="fas fa-trash-alt"></i>
-                </button>
+                </button>` : ''}
             </div>
         </div>`;
     }).join('');
@@ -5570,6 +5709,7 @@ window.updateIntensityLabel = (val) => {
 window.saveRoastSettingsHandler = async () => {
     // The opt-out list is a promise to a person; only the owner may change it.
     if (!isSuperAdmin(currentUser)) return alert("Roast safety settings are owner-only.");
+    if (!roastSettingsLoaded) return alert("Roast settings are still loading — please wait a moment.");
     const intensity = document.getElementById('roastIntensityRange')?.value || 3;
     const allowProfanity = document.getElementById('roastProfanityCheck')?.checked || false;
     const optContainer = document.getElementById('roastOptOutContainer');
@@ -6578,10 +6718,23 @@ if (typeof document !== 'undefined') {
                 }
             });
         });
+        // Preserve parent modal scrolling when closing child modals opened from Roast Studio
+        ['disambiguateModal', 'deleteRoastModal'].forEach(childId => {
+            const el = document.getElementById(childId);
+            if (el) {
+                el.addEventListener('hidden.bs.modal', () => {
+                    const parentEl = document.getElementById('roastStudioModal');
+                    if (parentEl && parentEl.classList.contains('show')) {
+                        document.body.classList.add('modal-open');
+                    }
+                });
+            }
+        });
     });
 }
 if (typeof window !== 'undefined') {
     window.addEventListener('popstate', () => {
+        deepLinkHandled = false;
         handleDeepLinks();
     });
 }
