@@ -1907,7 +1907,7 @@ function generateInsights(matches) {
     // Only a mount point here: the section re-renders itself from chemContext
     // whenever a control changes, so changing a filter does not rebuild — and
     // re-scroll — the whole Stats tab.
-    const regularIds = Object.values(eloData.sortedList).filter(p => p.matches >= 10).map(p => p.id).slice(0, 26);
+    const regularIds = eloData.sortedList.filter(p => p.matches >= 10).map(p => p.id);
     chemContext = { chemData, regularIds, eloOrder: eloData.sortedList.map(p => p.id) };
     const heatmapRows = regularIds.length >= 4
         ? `<div class="col-12 mb-4"><div class="stat-card-custom" id="chemistryMatrixMount"></div></div>`
