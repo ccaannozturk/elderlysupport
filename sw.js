@@ -1,6 +1,6 @@
 /**
  * Service Worker: Elderly Support League PWA
- * Cache Version: esl-static-v9
+ * Cache Version: esl-static-v10
  *
  * EMERGENCY KILL SWITCH:
  * If the service worker ever misbehaves or serves stale assets that cannot be cleared:
@@ -9,7 +9,7 @@
  * 3. Deploy to production. All clients will automatically unregister the worker on next load.
  */
 
-const CACHE_NAME = 'esl-static-v9';
+const CACHE_NAME = 'esl-static-v10';
 
 // Local app shell assets (must always cache independently of CDN availability)
 const LOCAL_SHELL_ASSETS = [

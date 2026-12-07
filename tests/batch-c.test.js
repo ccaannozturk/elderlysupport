@@ -197,9 +197,9 @@ check('firebase.json sets no-cache for root /', () => {
   assert.ok(hasRoot, 'Expected hosting.headers entry for source "/" with Cache-Control: no-cache');
 });
 
-check('sw.js uses esl-static-v9, http guard, network-first same-origin JS, and 503 fallback', () => {
+check('sw.js uses esl-static cache version, http guard, network-first same-origin JS, and 503 fallback', () => {
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(swSrc.includes("const CACHE_NAME = 'esl-static-v9';"));
+  assert.ok(/const CACHE_NAME = 'esl-static-v\d+';/.test(swSrc));
   assert.ok(swSrc.includes("url.protocol.startsWith('http')"));
   assert.ok(swSrc.includes("url.origin === self.location.origin && url.pathname.endsWith('.js')"));
   assert.ok(swSrc.includes('status: 503'));

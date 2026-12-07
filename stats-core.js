@@ -385,7 +385,6 @@
                   const oppRank = otherTeam.rank !== undefined ? otherTeam.rank : 2;
                   const isWin = myRank < oppRank;
                   const isDraw = myRank === oppRank;
-                  const isLoss = myRank > oppRank;
 
                   (otherTeam.players || []).forEach(p => {
                       if (!opposed[p]) opposed[p] = { played: 0, won: 0, drawn: 0, lost: 0 };
@@ -695,7 +694,6 @@
     computeOptimalLineupAndCurse,
     computeChemistryMatrix,
     // wiring
-    getLatestEloMap: () => latestEloMap,
     setNameResolver,
     setPlayerRegistry
   };

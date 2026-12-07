@@ -58,7 +58,6 @@ let selectedPlayers = { A: [], B: [], TournA: [], TournB: [], TournC: [] };
 let allMatches = []; 
 let allFixtures = [];
 let allRoasts = [];
-let activeLinkedFixtureId = null;
 let activeRoastCandidates = [];
 let activeSelectedRoastAngle = null;
 let currentParsedFixtureSquads = null;
@@ -2902,31 +2901,6 @@ window.cancelEditMode = () => {
     toggleMatchType();
     renderRosterGrid();
 };
-
-window.openMatchModal = (id) => { openMatchModalLogic(id); }; 
-
-function openMatchModalLogic(id) { 
-    const m=allMatches.find(x=>x.id===id); 
-    if (!m) return;
-    const body=document.getElementById('modalBody');
-    const date=formatDate(m.date.toDate());
-    if(m.type==='Standard') {
-        const tA=m.teams[0], tB=m.teams[1];
-        const pA = esc((tA.players||[]).map(p => getPlayerDisplayName(p)).join(', '));
-        const pB = esc((tB.players||[]).map(p => getPlayerDisplayName(p)).join(', '));
-        body.innerHTML=`<div class="text-center mb-3 text-muted small letter-spacing-1">${date}</div><div class="d-flex justify-content-center align-items-center mb-4"><div class="text-center w-50"><span class="badge bg-${esc(m.colors?.[0]||'blue')} mb-1">${esc(tA.teamName||'A')}</span><div class="display-4 fw-bold text-white">${esc(tA.score)}</div></div><div class="text-muted">-</div><div class="text-center w-50"><span class="badge bg-${esc(m.colors?.[1]||'red')} mb-1">${esc(tB.teamName||'B')}</span><div class="display-4 fw-bold text-white">${esc(tB.score)}</div></div></div><div class="row text-center small text-light"><div class="col-6">${pA}</div><div class="col-6">${pB}</div></div>`;
-    } else {
-        const r1=m.teams.find(t=>t.rank===1)||m.teams[0];
-        const r2=m.teams.find(t=>t.rank===2)||m.teams[1];
-        const r3=m.teams.find(t=>t.rank===3)||m.teams[2];
-        const pts1 = r1.points !== undefined ? `(${esc(r1.points)} pts)` : '';
-        const pts2 = r2.points !== undefined ? `(${esc(r2.points)} pts)` : '';
-        const pts3 = r3.points !== undefined ? `(${esc(r3.points)} pts)` : '';
-        
-        body.innerHTML=`<div class="text-center mb-3 text-muted small">${date} (Tourn)</div><div class="text-center mb-3"><span class="badge bg-warning text-dark mb-2">WINNER</span><h3 class="fw-bold text-white">${esc(r1.teamName)} <span class="text-warning fs-6">${pts1}</span></h3><small class="text-light">${esc((r1.players||[]).map(p => getPlayerDisplayName(p)).join(', '))}</small></div><ul class="list-group list-group-flush bg-dark small"><li class="list-group-item bg-dark text-white d-flex justify-content-between"><span>2. ${esc(r2.teamName)} <span class="text-muted">${pts2}</span></span><span>${esc((r2.players||[]).map(p => getPlayerDisplayName(p)).join(', '))}</span></li><li class="list-group-item bg-dark text-white d-flex justify-content-between"><span>3. ${esc(r3.teamName)} <span class="text-muted">${pts3}</span></span><span>${esc((r3.players||[]).map(p => getPlayerDisplayName(p)).join(', '))}</span></li></ul>`;
-    }
-    const mEl = document.getElementById('matchDetailModal'); if(mEl) new bootstrap.Modal(mEl).show(); 
-}
 
 function fetchPlayerNames() { 
     db.collection(DB_CONFIG.collections.players).get().then(snap => { 
@@ -6737,30 +6711,5 @@ if (typeof window !== 'undefined') {
         deepLinkHandled = false;
         handleDeepLinks();
     });
-}
-
-if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {
-        STARTING_ELO,
-        K_STANDARD_REG,
-        K_STANDARD_NEW,
-        K_TOURN_REG,
-        K_TOURN_NEW,
-        MIN_GAMES_RANKED_ELO,
-        MIN_APPEARANCES_PPG,
-        MIN_GAMES_PAIR,
-        MIN_GAMES_IMPROVED,
-        MILESTONE_INTERVAL,
-        ROAST_THRESHOLD,
-        minAppearancesForPeriod,
-        computeWeeklyPowerRankings,
-        computeMilestoneWatch,
-        computeMonthlyAwards,
-        resolvePlayerIdentifier,
-        computeEloRatings,
-        computeRoastAngles,
-        computeExpectedScore,
-        bucketScheduleEvents
-    };
 }
 

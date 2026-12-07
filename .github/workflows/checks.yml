@@ -31,6 +31,12 @@ jobs:
       - name: Elo parity (functions vs stats-core)
         run: node tests/elo-parity.test.js
 
+      - name: Elo golden fixture assertions
+        run: node tests/elo-golden.test.js
+
+      - name: Gemini routing & fallback chain
+        run: node tests/gemini-routing.test.js
+
       - name: Match-entry player matching
         run: node tests/player-resolve.test.js
 

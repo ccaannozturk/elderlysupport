@@ -59,8 +59,7 @@
         .nav-pills .nav-link.active { background-color: var(--bg-card); color: var(--text-main); border: 1px solid var(--border); }
 
         /* MATCH CARD */
-        .match-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 14px; overflow: hidden; cursor: pointer; transition: transform 0.15s; }
-        .match-card:hover { transform: translateY(-2px); border-color: #555; }
+        .match-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
         .card-top { background: #21262d; padding: 8px 16px; font-size: 0.75rem; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); }
         .card-body-strip { padding: 16px; display: flex; align-items: center; }
         /* Flex items default to min-width:auto, so a team name with no spaces
@@ -86,7 +85,6 @@
         
         /* ADMIN & UTILS */
         .admin-actions { background: rgba(30, 41, 59, 0.5); padding: 10px 16px; text-align: right; border-top: 1px solid var(--border); }
-        .show-admin .admin-actions { display: block; }
         .btn-outline-secondary { border-color: var(--border); color: var(--text-muted); }
         .btn-outline-secondary:hover { background-color: var(--border); color: white; }
         
@@ -807,7 +805,6 @@
     <!-- Modals -->
     <div class="modal fade" id="loginModal" tabindex="-1"><div class="modal-dialog modal-sm modal-dialog-centered"><div class="modal-content bg-dark border-secondary p-4"><h6 class="fw-bold text-center mb-3">ADMIN ACCESS</h6><form id="loginForm"><input type="email" id="loginEmail" class="form-control mb-2" placeholder="Email" required style="font-size:16px;"><input type="password" id="loginPass" class="form-control mb-3" placeholder="Password" required style="font-size:16px;"><button type="submit" class="btn btn-light w-100">Login</button></form><div id="userInfo" class="d-none text-center"><small id="userEmailDisplay" class="d-block mb-3 text-muted"></small><button class="btn btn-outline-danger btn-sm w-100" id="logoutBtn">Logout</button></div></div></div></div>
     <div class="modal fade" id="playerStatsModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark border-secondary"><div class="modal-header border-secondary pb-0"><h5 class="modal-title fw-bold" id="psName">Player</h5><div class="d-flex align-items-center gap-2"><button type="button" class="btn btn-sm btn-outline-info py-0 px-2" id="sharePlayerBtn" onclick="shareCurrentPlayer()"><i class="fas fa-share-alt me-1"></i>Share</button><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div></div><div class="modal-body pt-3" id="psBody"></div></div></div></div>
-    <div class="modal fade" id="matchDetailModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark border-secondary"><div class="modal-body" id="modalBody"></div></div></div></div>
 
     <!-- Pair Chemistry Detail (Item 12) -->
     <div class="modal fade" id="pairDetailModal" tabindex="-1">
