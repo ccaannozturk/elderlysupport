@@ -9,7 +9,7 @@
   "theme_color": "#0d1117",
   "icons": [
     {
-      "src": "https://firebasestorage.googleapis.com/v0/b/elderly-support-league.firebasestorage.app/o/channels4_profile.jpg?alt=media&token=46556a4e-75e8-4f64-a4b8-d89d51a73d49",
+      "src": "./logo.jpg",
       "sizes": "192x192 512x512",
       "type": "image/jpeg",
       "purpose": "any maskable"
