@@ -275,6 +275,7 @@ function parseIcs(raw, now = new Date()) {
   let calendarName = '';
   let calendarTimezone = TIMEZONE;
   let inEvent = false;
+  let inAlarm = false;
   let cur = null;
   const rawEvents = [];
 
@@ -282,14 +283,27 @@ function parseIcs(raw, now = new Date()) {
     if (!line) continue;
     if (line === 'BEGIN:VEVENT') {
       inEvent = true;
+      inAlarm = false;
       cur = { exdates: [] };
       continue;
     }
     if (line === 'END:VEVENT') {
       if (cur) rawEvents.push(cur);
       inEvent = false;
+      inAlarm = false;
       cur = null;
       continue;
+    }
+    if (inEvent) {
+      if (line === 'BEGIN:VALARM') {
+        inAlarm = true;
+        continue;
+      }
+      if (line === 'END:VALARM') {
+        inAlarm = false;
+        continue;
+      }
+      if (inAlarm) continue;
     }
 
     const colon = line.indexOf(':');

@@ -1888,7 +1888,7 @@ function generateInsights(matches) {
         </div>
     </div>` : '';
 
-    // B. Power Rankings (Elo) Leaderboard (exclude provisional <5 cap players)
+    // B. Power Rankings (Elo) Leaderboard (exclude provisional < MIN_GAMES_RANKED_ELO cap players)
     const powerRankingsRows = eloData.sortedList.filter(p => !p.isProvisional).slice(0, 10).map((p, idx) => {
         const provBadge = p.isProvisional ? `<span class="badge-provisional ms-2">? Provisional (${p.matches}/${MIN_GAMES_RANKED_ELO})</span>` : '';
         return `
@@ -2055,7 +2055,7 @@ function generateInsights(matches) {
                     <div class="d-flex justify-content-between align-items-center mb-3">
                         <div>
                             <h6 class="fw-bold text-white mb-0"><i class="fas fa-bolt text-warning me-2"></i>ALL-TIME POWER RANKINGS (ELO ENGINE)</h6>
-                            <small class="text-muted">Chronological rating (Starting 1200, K=32/48, Tournaments=16/24). All-time rating.</small>
+                            <small class="text-muted">Chronological rating (Starting 1200, K=32/48, Tournaments=16/24). Min ${MIN_GAMES_RANKED_ELO} matches.</small>
                         </div>
                         <span class="badge bg-secondary">Top 10</span>
                     </div>
@@ -3577,7 +3577,7 @@ function computeWeeklyPowerRankings(matches, customCutoffDate = null, customLate
     });
     const prevEloData = computeEloRatings(prevMatches, { updateGlobal: false });
 
-    // Map previous ranks among players who had >= MIN_GAMES_RANKED_ELO (5) at cutoff
+    // Map previous ranks among players who had >= MIN_GAMES_RANKED_ELO (10) at cutoff
     const prevRanked = [...(prevEloData.sortedList || [])]
         .filter(p => !p.isProvisional)
         .sort((a, b) => b.rawRating - a.rawRating || a.name.localeCompare(b.name));

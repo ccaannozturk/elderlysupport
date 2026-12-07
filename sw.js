@@ -1,6 +1,6 @@
 /**
  * Service Worker: Elderly Support League PWA
- * Cache Version: esl-static-v8
+ * Cache Version: esl-static-v9
  *
  * EMERGENCY KILL SWITCH:
  * If the service worker ever misbehaves or serves stale assets that cannot be cleared:
@@ -9,15 +9,19 @@
  * 3. Deploy to production. All clients will automatically unregister the worker on next load.
  */
 
-const CACHE_NAME = 'esl-static-v8';
+const CACHE_NAME = 'esl-static-v9';
 
-// Static Shell Assets to Pre-cache
-const STATIC_ASSETS = [
+// Local app shell assets (must always cache independently of CDN availability)
+const LOCAL_SHELL_ASSETS = [
   './',
   './index.html',
-  './stats-core.js',   // must be cached with app.js: app.js depends on it
+  './stats-core.js',   // must stay in sync with app.js
   './app.js',
-  './manifest.json',
+  './manifest.json'
+];
+
+// External CDN assets
+const CDN_ASSETS = [
   'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
   'https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css',
@@ -38,12 +42,19 @@ const EXCLUDED_HOSTS = [
   'google.com'
 ];
 
+const offlineResponse = () => new Response('', { status: 503, statusText: 'Offline' });
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch((err) => {
-        console.warn('SW: Pre-caching non-fatal warning:', err);
-      });
+      return Promise.allSettled([
+        cache.addAll(LOCAL_SHELL_ASSETS).catch((err) => {
+          console.warn('SW: Local shell pre-cache warning:', err);
+        }),
+        cache.addAll(CDN_ASSETS).catch((err) => {
+          console.warn('SW: CDN pre-cache warning:', err);
+        })
+      ]);
     })
   );
   self.skipWaiting();
@@ -68,8 +79,8 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // 1. Only handle GET requests
-  if (req.method !== 'GET') {
+  // 1. Only handle HTTP(S) GET requests
+  if (req.method !== 'GET' || !url.protocol.startsWith('http')) {
     return;
   }
 
@@ -78,9 +89,10 @@ self.addEventListener('fetch', (event) => {
     return; // Pass through to browser network layer
   }
 
-  // 3. HTML / App Shell: NETWORK-FIRST with Cache Fallback
-  // (Prevents stale HTML deployments from locking users out)
-  if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname === '/') {
+  // 3. HTML / App Shell & Same-Origin JS: NETWORK-FIRST with Cache Fallback
+  // (Prevents stale HTML or mismatched app.js/stats-core.js after deploy)
+  const isSameOriginJs = url.origin === self.location.origin && url.pathname.endsWith('.js');
+  if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname === '/' || isSameOriginJs) {
     event.respondWith(
       fetch(req)
         .then((res) => {
@@ -91,7 +103,13 @@ self.addEventListener('fetch', (event) => {
           return res;
         })
         .catch(() => {
-          return caches.match(req).then((cached) => cached || caches.match('./index.html'));
+          return caches.match(req).then((cached) => {
+            if (cached) return cached;
+            if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname === '/') {
+              return caches.match('./index.html').then((idx) => idx || offlineResponse());
+            }
+            return offlineResponse();
+          });
         })
     );
     return;
@@ -108,12 +126,12 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(req))
+        .catch(() => caches.match(req).then((cached) => cached || offlineResponse()))
     );
     return;
   }
 
-  // 4. Static Assets (CSS, JS, Fonts, Images): CACHE-FIRST with Network Fallback
+  // 4. Static Assets (CSS, CDN JS, Fonts, Images): CACHE-FIRST with Network Fallback
   event.respondWith(
     caches.match(req).then((cachedRes) => {
       if (cachedRes) {
@@ -134,6 +152,7 @@ self.addEventListener('fetch', (event) => {
         return networkRes;
       }).catch((fetchErr) => {
         console.warn('SW: Network fetch failed for', req.url, fetchErr);
+        return offlineResponse();
       });
     })
   );

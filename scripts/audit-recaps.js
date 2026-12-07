@@ -152,7 +152,22 @@ function auditMatches(matches, players, helpers) {
   };
 }
 
-module.exports = { auditMatches, loadFunctionsRecapHelpers };
+function normalizeBackupList(objOrArr) {
+  const rawList = Array.isArray(objOrArr)
+    ? objOrArr
+    : Object.entries(objOrArr || {}).map(([id, data]) => ({ id, ...(data || {}) }));
+  return rawList.map((doc) => {
+    const out = (doc && doc.data && typeof doc.data === 'object')
+      ? { id: doc.id, ...doc.data }
+      : { ...(doc || {}) };
+    if (out.date && typeof out.date === 'object' && out.date.__type === 'timestamp' && typeof out.date.value === 'string') {
+      out.date = out.date.value;
+    }
+    return out;
+  });
+}
+
+module.exports = { auditMatches, loadFunctionsRecapHelpers, normalizeBackupList };
 
 if (require.main === module) {
   (async () => {
@@ -165,11 +180,8 @@ if (require.main === module) {
       if (inFile) {
         const raw = JSON.parse(fs.readFileSync(path.resolve(inFile), 'utf8'));
         const col = raw.collections || raw;
-        const toList = (objOrArr) => Array.isArray(objOrArr)
-          ? objOrArr
-          : Object.entries(objOrArr || {}).map(([id, data]) => ({ id, ...data }));
-        matches = toList(col.matches_v2 || col.matches || []);
-        players = toList(col.players_v2 || col.players || []);
+        matches = normalizeBackupList(col.matches_v2 || col.matches || []);
+        players = normalizeBackupList(col.players_v2 || col.players || []);
       } else {
         process.stdout.write('Fetching matches_v2 and players_v2 (read-only public REST) ... ');
         [matches, players] = await Promise.all([

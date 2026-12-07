@@ -22,11 +22,11 @@ core.setNameResolver(x => x);
 
 // Pull the functions' private copy out without executing the whole module
 // (it calls admin.initializeApp() at load).
-const fnSrc = fs.readFileSync(path.join(ROOT, 'functions', 'index.js'), 'utf8');
+const fnSrc = fs.readFileSync(path.join(ROOT, 'functions', 'index.js'), 'utf8').replace(/\r\n/g, '\n');
 const grab = (name) => {
   const m = fnSrc.match(new RegExp('\\nfunction ' + name + '\\s*\\([\\s\\S]*?\\n}', 'm'));
   if (!m) throw new Error('functions/index.js is missing ' + name);
-  return m.group === undefined ? m[0] : m[0];
+  return m[0];
 };
 const consts = fnSrc.match(/const STARTING_ELO[\s\S]*?const MIN_GAMES_PAIR\s*=\s*\d+;/);
 if (!consts) throw new Error('functions/index.js: Elo constants not found');

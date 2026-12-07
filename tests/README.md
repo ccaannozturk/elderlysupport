@@ -1,23 +1,26 @@
 # Firestore rules tests
 
-65 assertions covering every collection the app touches and both permission
+Assertions covering every collection the app touches and both permission
 tiers, run against the official rules emulator. No production access, no
 credentials.
 
 ```bash
 npm i --no-save firebase-tools @firebase/rules-unit-testing firebase
-npx firebase emulators:start --only firestore --project demo-esl   # port 8085
-FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 node tests/firestore-rules.test.js
+npx firebase emulators:start --only firestore --project demo-esl-full   # default port 8080 from firebase.json
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 node tests/firestore-rules.test.js
 ```
 
-The test reads `current.rules`; copy `firestore.rules` to that name, or edit the
-path at the top of the file. Exit code is non-zero if any assertion mismatches.
+The test reads `firestore.rules` directly from the repository root and uses
+`FIRESTORE_EMULATOR_HOST` (defaulting to `127.0.0.1:8080`). Exit code is
+non-zero if any assertion mismatches.
 
 It asserts the two-tier model explicitly: an organizer can create and update
-matches, add players, venues, fixtures and roasts, and see drafts — but cannot
-delete anything, cannot rename or delete a player, and cannot read the API key
-metadata or touch the roast safety settings. A signed-in stranger can still do
-nothing at all.
+matches and add players (with non-empty `displayName`) and venues, and see
+drafts — but cannot delete anything (including locations), cannot rename or
+delete a player, and cannot read the API key metadata or touch the roast safety
+settings. Direct client creates/updates on `fixtures` and `roasts` are denied
+for everyone (Cloud Functions only), while a signed-in stranger can do nothing
+at all.
 
 What it pins down, beyond the obvious allow/deny pairs:
 

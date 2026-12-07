@@ -7,15 +7,15 @@
  * export from the admin panel is NOT sufficient: it loses document IDs,
  * originalKey, server timestamps, and youtubeLink.
  *
- * No credentials required. The `matches` and `players` collections are
- * publicly readable by design (`allow read: if true`), so this uses the
- * public web API key over the REST API. Nothing secret lives in this file.
+ * No credentials required. The `matches_v2`, `players_v2`, and `locations`
+ * collections are publicly readable by design (`allow read: if true`), so this
+ * uses the public web API key over the REST API. Nothing secret lives in this file.
  *
  * Requires Node 18+ (for global fetch).
  *
  * Usage:
  *   node scripts/backup.js
- *   node scripts/backup.js --collections matches,players,matches_v2,players_v2
+ *   node scripts/backup.js --collections matches_v2,players_v2,locations,fixtures
  */
 
 const fs = require('fs');
@@ -30,7 +30,7 @@ const flag = (name, fallback) => {
   const i = argv.indexOf(`--${name}`);
   return i !== -1 && argv[i + 1] ? argv[i + 1] : fallback;
 };
-const COLLECTIONS = flag('collections', 'matches,players').split(',').map(s => s.trim());
+const COLLECTIONS = flag('collections', 'matches_v2,players_v2,locations').split(',').map(s => s.trim());
 
 /** Convert Firestore REST typed values into plain JS. */
 function decode(value) {

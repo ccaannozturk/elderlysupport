@@ -5,6 +5,7 @@ name: Checks
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -22,8 +23,9 @@ jobs:
 
       - name: JavaScript parses
         run: |
-          for f in app.js stats-core.js sw.js functions/index.js scripts/export-schedule.js scripts/audit-recaps.js; do
-            node --check "$f" && echo "ok  $f"
+          for f in app.js stats-core.js sw.js functions/index.js scripts/export-public.js scripts/export-schedule.js scripts/audit-recaps.js scripts/backup.js; do
+            node --check "$f"
+            echo "ok  $f"
           done
 
       - name: Elo parity (functions vs stats-core)
@@ -40,3 +42,12 @@ jobs:
 
       - name: Recap outcome & validator checks
         run: node tests/recap-outcome.test.js
+
+      - name: Batch A regression tests
+        run: node tests/batch-a.test.js
+
+      - name: Batch B backend & rules checks
+        run: node tests/batch-b.test.js
+
+      - name: Batch C scripts, CI & PWA checks
+        run: node tests/batch-c.test.js

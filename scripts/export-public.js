@@ -217,13 +217,24 @@ function buildExport(matchDocs, playerDocs) {
 
   // The engines expect Firestore-ish documents keyed by player id, so feed them
   // the raw docs and resolve to display names on the way out.
+  const playerRegistry = new Map();
+  playerDocs.forEach(p => {
+    const d = p.data || {};
+    playerRegistry.set(p.id, {
+      id: p.id,
+      displayName: d.displayName || p.id,
+      aliases: Array.isArray(d.aliases) ? d.aliases : [],
+      active: d.active !== false
+    });
+  });
   core.setNameResolver(resolve);
+  core.setPlayerRegistry(playerRegistry);
   const engineMatches = matchDocs
     .map(m => {
       const d = m.data || {};
-      const iso = d.date;
-      if (!iso || !Array.isArray(d.teams) || d.teams.length < 2) return null;
-      return { ...d, id: m.id, date: { toDate: () => new Date(iso), toMillis: () => new Date(iso).getTime() } };
+      const validIso = isoDate(d.date);
+      if (!validIso || !Array.isArray(d.teams) || d.teams.length < 2) return null;
+      return { ...d, id: m.id, date: { toDate: () => new Date(d.date), toMillis: () => new Date(d.date).getTime() } };
     })
     .filter(Boolean);
 
@@ -302,7 +313,7 @@ function buildExport(matchDocs, playerDocs) {
     generatedAt: new Date().toISOString(),
     source: 'https://github.com/ccaannozturk/elderlysupport',
     notes: [
-      'Read-only snapshot of the Elderly Support League. Regenerated manually.',
+      'Read-only snapshot of the Elderly Support League. Refreshed automatically on match updates and every 6 hours.',
       'Goal statistics cover Standard matches only; Tournament matches record no goals.',
       'Elo, chemistry, streaks and nemesis come from stats-core.js, the same code the website runs, so these numbers always match the site. Do not compute your own rating.',
       'Roasts are deliberately excluded: some players opted out of being roasted.'
@@ -320,7 +331,7 @@ function buildExport(matchDocs, playerDocs) {
     })) : [],
     oneCapWonders: (attendance && attendance.oneCapWonders || []).map(x => resolve(x.id)),
     ironMen: (attendance && attendance.ironMen || []).map(x => ({
-      name: resolve(x.id), appearances: x.played, attendanceRate: x.attendanceRate
+      name: resolve(x.id), appearances: x.played, attendanceRate: x.attendanceRate, maxConsecutive: x.maxConsecutive || 0
     })),
     matches
   };

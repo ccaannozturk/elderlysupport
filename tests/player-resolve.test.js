@@ -11,13 +11,14 @@ const vm = require('vm');
 const assert = require('assert');
 
 const root = path.join(__dirname, '..');
-const src = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+const src = fs.readFileSync(path.join(root, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 // Top-level `function name(...) {` up to the first line that is just `}`
 function extract(name) {
     const start = src.indexOf(`function ${name}(`);
     if (start < 0) throw new Error(`function ${name} not found in app.js`);
     const end = src.indexOf('\n}\n', start);
+    if (end < 0) throw new Error(`function ${name} closing brace not found in app.js`);
     return src.slice(start, end + 2);
 }
 
@@ -27,11 +28,13 @@ const names = ['esc', 'jsq', 'levenshteinDistance', 'getCurrentlyPlacedPlayerIds
 const oneLine = n => src.split('\n').find(l => l.startsWith(`function ${n}(`));
 
 const registry = new Map();
-for (const line of fs.readFileSync(path.join(root, 'data/roster-mapping.csv'), 'utf8').trim().split('\n').slice(1)) {
-    const [raw, id, displayName] = line.split(',');
+for (const line of fs.readFileSync(path.join(root, 'data/roster-mapping.csv'), 'utf8').replace(/\r\n/g, '\n').trim().split('\n').slice(1)) {
+    const [raw, rawId, rawDisplayName] = line.split(',');
+    const id = (rawId || '').trim();
+    const displayName = (rawDisplayName || '').trim();
     if (!id) continue;
     const p = registry.get(id) || { id, displayName, aliases: [], active: true };
-    const a = raw.trim().toLowerCase();
+    const a = (raw || '').trim().toLowerCase();
     if (a && !p.aliases.includes(a)) p.aliases.push(a);
     registry.set(id, p);
 }

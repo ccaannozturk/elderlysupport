@@ -1,12 +1,20 @@
 const fs = require('fs');
+const path = require('path');
 const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
 const OWNER = 'can.ozturk1907@gmail.com';
 const ORGANIZER = 'elderly.group.futsal@gmail.com';
 
+const [emuHost = '127.0.0.1', emuPortRaw = '8080'] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080').split(':');
+const emuPort = Number(emuPortRaw) || 8080;
+
 (async () => {
   const env = await initializeTestEnvironment({
     projectId: 'demo-esl-full',
-    firestore: { host: '127.0.0.1', port: 8085, rules: fs.readFileSync('current.rules', 'utf8') }
+    firestore: {
+      host: emuHost,
+      port: emuPort,
+      rules: fs.readFileSync(path.join(__dirname, '..', 'firestore.rules'), 'utf8')
+    }
   });
   await env.clearFirestore();
   const { Timestamp } = require('firebase/firestore');
@@ -42,6 +50,9 @@ const ORGANIZER = 'elderly.group.futsal@gmail.com';
 
   await t('matches_v2', 'public read',              anon.collection('matches_v2').get(), 'allow');
   await t('matches_v2', 'admin create (valid)',     admin.collection('matches_v2').doc('n1').set(goodMatch), 'allow');
+  await t('matches_v2', 'admin create (valid tourn)', admin.collection('matches_v2').doc('nt1').set({ date: Timestamp.now(), type: 'Tournament', teams: [{ a: 1 }, { b: 2 }, { c: 3 }] }), 'allow');
+  await t('matches_v2', 'admin create (std 3 teams)', admin.collection('matches_v2').doc('ns3').set({ date: Timestamp.now(), type: 'Standard', teams: [{ a: 1 }, { b: 2 }, { c: 3 }] }), 'deny');
+  await t('matches_v2', 'admin create (tourn 2 teams)', admin.collection('matches_v2').doc('nt2').set({ date: Timestamp.now(), type: 'Tournament', teams: [{ a: 1 }, { b: 2 }] }), 'deny');
   await t('matches_v2', 'admin create (bad date)',  admin.collection('matches_v2').doc('n2').set(badMatch), 'deny');
   await t('matches_v2', 'admin create (1 team)',    admin.collection('matches_v2').doc('n3').set({ ...goodMatch, teams: [{ a: 1 }] }), 'deny');
   await t('matches_v2', 'admin create (4 teams)',   admin.collection('matches_v2').doc('n4').set({ ...goodMatch, teams: [1,2,3,4].map(i => ({ i })) }), 'deny');
@@ -61,6 +72,7 @@ const ORGANIZER = 'elderly.group.futsal@gmail.com';
 
   await t('locations',  'public read',              anon.collection('locations').get(), 'allow');
   await t('locations',  'admin write',              admin.collection('locations').doc('l2').set({ name: 'New' }), 'allow');
+  await t('locations',  'admin delete',             admin.collection('locations').doc('l2').delete(), 'allow');
   await t('locations',  'non-admin write',          rando.collection('locations').doc('l3').set({ name: 'New' }), 'deny');
 
   await t('awards',     'public read denied (retired)', anon.collection('awards').doc('2026-7').get(), 'deny');
@@ -71,6 +83,7 @@ const ORGANIZER = 'elderly.group.futsal@gmail.com';
   await t('fixtures',   'public unconstrained',     anon.collection('fixtures').get(), 'deny');
   await t('fixtures',   'public get(draft)',        anon.collection('fixtures').doc('f_draft').get(), 'deny');
   await t('fixtures',   'admin unconstrained',      admin.collection('fixtures').get(), 'allow');
+  await t('fixtures',   'admin direct create denied', admin.collection('fixtures').doc('fa1').set({ status: 'scheduled' }), 'deny');
   await t('fixtures',   'non-admin write',          rando.collection('fixtures').doc('f_sched').set({ status: 'scheduled' }), 'deny');
 
   await t('roasts',     'public where(published)',  anon.collection('roasts').where('status','==','published').get(), 'allow');
@@ -78,6 +91,7 @@ const ORGANIZER = 'elderly.group.futsal@gmail.com';
   await t('roasts',     'public get(published)',    anon.collection('roasts').doc('r_pub').get(), 'allow');
   await t('roasts',     'public get(draft)',        anon.collection('roasts').doc('r_draft').get(), 'deny');
   await t('roasts',     'admin unconstrained',      admin.collection('roasts').get(), 'allow');
+  await t('roasts',     'admin direct create denied', admin.collection('roasts').doc('ra1').set({ status: 'published', roastText: 'x' }), 'deny');
   await t('roasts',     'ADMIN DELETE (new)',       admin.collection('roasts').doc('r_pub').delete(), 'allow');
   await t('roasts',     'non-admin delete',         rando.collection('roasts').doc('r_draft').delete(), 'deny');
   await t('roasts',     'anon delete',              anon.collection('roasts').doc('r_draft').delete(), 'deny');
@@ -99,15 +113,17 @@ const ORGANIZER = 'elderly.group.futsal@gmail.com';
   await t('tier:matches',  'ORGANIZER cannot delete',     org.collection('matches_v2').doc('o1').delete(), 'deny');
   await t('tier:matches',  'ORGANIZER bad match rejected',org.collection('matches_v2').doc('o9').set(badMatch), 'deny');
   await t('tier:players',  'ORGANIZER add new player',    org.collection('players_v2').doc('newguy').set({ displayName: 'New' }), 'allow');
+  await t('tier:players',  'ORGANIZER empty name denied', org.collection('players_v2').doc('emptyguy').set({ displayName: '' }), 'deny');
   await t('tier:players',  'ORGANIZER cannot rename',     org.collection('players_v2').doc('can').set({ displayName: 'Renamed' }), 'deny');
   await t('tier:players',  'ORGANIZER cannot delete',     org.collection('players_v2').doc('can').delete(), 'deny');
   await t('tier:locations','ORGANIZER add venue',         org.collection('locations').doc('lo1').set({ name: 'New Hall' }), 'allow');
-  await t('tier:fixtures', 'ORGANIZER create fixture',    org.collection('fixtures').doc('of1').set({ status: 'scheduled' }), 'allow');
+  await t('tier:locations','ORGANIZER cannot delete',     org.collection('locations').doc('l1').delete(), 'deny');
+  await t('tier:fixtures', 'ORGANIZER create fixture',    org.collection('fixtures').doc('of1').set({ status: 'scheduled' }), 'deny');
   await t('tier:fixtures', 'ORGANIZER sees drafts',       org.collection('fixtures').get(), 'allow');
-  await t('tier:fixtures', 'ORGANIZER cannot delete',     org.collection('fixtures').doc('of1').delete(), 'deny');
-  await t('tier:roasts',   'ORGANIZER publish roast',     org.collection('roasts').doc('or1').set({ status: 'published', roastText: 'q' }), 'allow');
+  await t('tier:fixtures', 'ORGANIZER cannot delete',     org.collection('fixtures').doc('f_draft').delete(), 'deny');
+  await t('tier:roasts',   'ORGANIZER publish roast',     org.collection('roasts').doc('or1').set({ status: 'published', roastText: 'q' }), 'deny');
   await t('tier:roasts',   'ORGANIZER sees drafts',       org.collection('roasts').get(), 'allow');
-  await t('tier:roasts',   'ORGANIZER cannot delete',     org.collection('roasts').doc('or1').delete(), 'deny');
+  await t('tier:roasts',   'ORGANIZER cannot delete',     org.collection('roasts').doc('r_draft').delete(), 'deny');
   await t('tier:config',   'ORGANIZER cannot read key meta', org.collection('config').doc('gemini_meta').get(), 'deny');
   await t('tier:config',   'ORGANIZER cannot read API key',  org.collection('config').doc('gemini').get(), 'deny');
   await t('tier:config',   'ORGANIZER cannot change roast settings', org.collection('config').doc('roast_settings').set({ allowProfanity: true }), 'deny');

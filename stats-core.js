@@ -30,7 +30,7 @@
 
   /* ---------- tunables (shared by the site and every consumer) ---------- */
 
-  const MIN_GAMES_RANKED_ELO   = 5;  // below this, rating is marked provisional (?)
+  const MIN_GAMES_RANKED_ELO   = 10; // below this, rating is marked provisional (?)
   const MIN_GAMES_PAIR         = 3;  // chemistry, duo, nemesis, rivalry threshold
   const MIN_GAMES_IMPROVED     = 3;  // matches in current period for "most improved"
   const MILESTONE_INTERVAL     = 25; // badges at 25, 50, 75, 100, ... indefinitely
@@ -529,7 +529,7 @@
   }
 
   function computeOptimalLineupAndCurse(matches, eloMap) {
-      // 1. Optimal Lineup: Top 5 players by Elo with >= 5 games (non-provisional)
+      // 1. Optimal Lineup: Top 5 players by Elo with >= MIN_GAMES_RANKED_ELO games (non-provisional)
       const eligibleEloList = Array.from(eloMap.values())
           .filter(p => !p.isProvisional && p.matches >= MIN_GAMES_RANKED_ELO)
           .sort((a, b) => b.rawRating - a.rawRating);

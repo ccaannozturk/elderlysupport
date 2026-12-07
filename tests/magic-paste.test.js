@@ -9,11 +9,14 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const start = src.indexOf('function fallbackLocalParser(');
+if (start < 0) throw new Error('function fallbackLocalParser not found in app.js');
+const end = src.indexOf('\n}\n', start);
+if (end < 0) throw new Error('function fallbackLocalParser closing brace not found in app.js');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(src.slice(start, src.indexOf('\n}\n', start) + 2), ctx);
+vm.runInContext(src.slice(start, end + 2), ctx);
 const parse = ctx.fallbackLocalParser;
 
 // Array.from: arrays made inside the vm context have another prototype, which deepStrictEqual rejects

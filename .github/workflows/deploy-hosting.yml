@@ -21,6 +21,9 @@ on:
       - 'functions/**'
       - 'firestore.rules'
       - 'firestore.indexes.json'
+      - '.github/**'
+      - '.gitignore'
+      - '.firebaserc'
   workflow_dispatch:          # "Run workflow" button for a manual redeploy
 
 permissions:
@@ -35,6 +38,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify frontend syntax & tests before deploy
+        run: |
+          for f in app.js stats-core.js sw.js; do
+            node --check "$f"
+          done
+          node tests/batch-a.test.js
+          node tests/schedule.test.js
 
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:

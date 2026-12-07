@@ -35,9 +35,13 @@ jobs:
           node-version: '22'
 
       - name: Regenerate the export
+        id: export_public
+        continue-on-error: true
         run: node scripts/export-public.js
 
       - name: Refresh public calendar schedule
+        id: export_schedule
+        continue-on-error: true
         run: node scripts/export-schedule.js
 
       - name: Commit only if the data actually changed
@@ -52,3 +56,9 @@ jobs:
           git commit -m "Refresh public league and schedule data"
           git pull --rebase origin main
           git push origin main
+
+      - name: Fail if any export step failed
+        if: steps.export_public.outcome == 'failure' || steps.export_schedule.outcome == 'failure'
+        run: |
+          echo "Export step failed: public=${{ steps.export_public.outcome }}, schedule=${{ steps.export_schedule.outcome }}"
+          exit 1
