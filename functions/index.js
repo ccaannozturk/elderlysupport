@@ -920,6 +920,8 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
   if (isStd && targetMatch.teams && targetMatch.teams.length >= 2) {
     const tA = targetMatch.teams[0];
     const tB = targetMatch.teams[1];
+    const teamAName = (tA.teamName || 'Team A').trim();
+    const teamBName = (tB.teamName || 'Team B').trim();
     const pA = tA.players || [];
     const pB = tB.players || [];
     const sA = tA.score || 0;
@@ -927,6 +929,11 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
     const resA = sA > sB ? 'W' : (sA === sB ? 'D' : 'L');
     const resB = sB > sA ? 'W' : (sB === sA ? 'D' : 'L');
     const isDraw = sA === sB;
+    const formatResultClause = (teamName, oppName, res) => {
+      if (res === 'W') return `as ${teamName} defeated ${oppName}`;
+      if (res === 'D') return `in a draw between ${teamName} and ${oppName}`;
+      return `in a loss to ${oppName}`;
+    };
 
     const avgEloA = pA.length ? Math.round(pA.reduce((sum, p) => sum + getPreElo(p), 0) / pA.length) : STARTING_ELO;
     const avgEloB = pB.length ? Math.round(pB.reduce((sum, p) => sum + getPreElo(p), 0) / pB.length) : STARTING_ELO;
@@ -991,21 +998,24 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
     }
 
     // Angle 4: Streaks Broken & Extended
-    [ { team: pA, res: resA, oppTeam: pB }, { team: pB, res: resB, oppTeam: pA } ].forEach(({ team, res }) => {
+    [ { team: pA, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, res, teamName, oppName }) => {
       team.forEach(p => {
         const prior = preStreaks[p] || { w: 0, u: 0 };
         const pName = nameResolver(p);
 
         if (res !== 'W' && prior.w >= 3) {
           const score = Math.min(100, 45 + prior.w * 12);
+          const endReason = res === 'D' ? `in a draw with ${oppName}` : `as ${oppName} defeated ${teamName}`;
           candidates.push({
             type: 'streak_broken',
             score,
             playerName: pName,
             playerId: p,
+            teamName,
+            oppTeamName: oppName,
             streakLength: prior.w,
             streakType: 'winning run',
-            facts: `${pName}'s ${prior.w}-game winning streak ended with this result`
+            facts: `${pName} (${teamName}) saw their ${prior.w}-game winning streak end (${endReason})`
           });
         } else if (res === 'L' && prior.u >= 4) {
           const score = Math.min(100, 45 + prior.u * 10);
@@ -1014,9 +1024,11 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
             score,
             playerName: pName,
             playerId: p,
+            teamName,
+            oppTeamName: oppName,
             streakLength: prior.u,
             streakType: 'unbeaten run',
-            facts: `${pName}'s ${prior.u}-game unbeaten streak was snapped`
+            facts: `${pName} (${teamName}) saw their ${prior.u}-game unbeaten streak snapped as ${oppName} defeated ${teamName}`
           });
         }
 
@@ -1028,38 +1040,47 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
             score,
             playerName: pName,
             playerId: p,
+            teamName,
+            oppTeamName: oppName,
             streakLength: newLen,
             streakType: 'consecutive wins',
-            facts: `${pName} won their ${newLen}th consecutive match`
+            facts: `${pName} (${teamName}) won their ${newLen}th consecutive match as ${teamName} defeated ${oppName}`
           });
         }
       });
     });
 
     // Angle 5: Milestones Hit
-    [...pA, ...pB].forEach(p => {
-      const priorC = preCaps[p] || 0;
-      const currentC = priorC + 1;
-      const pName = nameResolver(p);
-      const won = (pA.includes(p) && resA === 'W') || (pB.includes(p) && resB === 'W');
+    [ { team: pA, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, res, teamName, oppName }) => {
+      team.forEach(p => {
+        const priorC = preCaps[p] || 0;
+        const currentC = priorC + 1;
+        const pName = nameResolver(p);
+        const won = res === 'W';
 
-      if (currentC % 25 === 0) {
-        const baseScore = currentC === 100 ? 95 : (currentC === 50 ? 85 : 75);
-        const score = won ? baseScore + 5 : baseScore;
-        candidates.push({
-          type: 'milestone_hit',
-          score,
-          playerName: pName,
-          playerId: p,
-          caps: currentC,
-          won,
-          facts: `${pName} reached ${currentC} career caps (${won ? 'celebrated with a win' : 'marked in this match'})`
-        });
-      }
+        if (currentC % 25 === 0) {
+          const baseScore = currentC === 100 ? 95 : (currentC === 50 ? 85 : 75);
+          const score = won ? baseScore + 5 : baseScore;
+          const capContext = won
+            ? `celebrating a win as ${teamName} defeated ${oppName}`
+            : (res === 'D' ? `in a draw against ${oppName}` : `in a loss to ${oppName}`);
+          candidates.push({
+            type: 'milestone_hit',
+            score,
+            playerName: pName,
+            playerId: p,
+            teamName,
+            oppTeamName: oppName,
+            caps: currentC,
+            won,
+            facts: `${pName} (${teamName}) reached ${currentC} career caps (${capContext})`
+          });
+        }
+      });
     });
 
     // Angle 6: Nemesis Broken
-    [ { team: pA, oppTeam: pB, res: resA }, { team: pB, oppTeam: pA, res: resB } ].forEach(({ team, oppTeam, res }) => {
+    [ { team: pA, oppTeam: pB, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, oppTeam: pA, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, oppTeam, res, teamName, oppName }) => {
       if (res === 'W') {
         team.forEach(p1 => {
           oppTeam.forEach(p2 => {
@@ -1070,14 +1091,20 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
               else break;
             }
             if (trailingLosses >= 3) {
+              const hadPriorWin = h2h.includes('W');
+              const streakPhrase = hadPriorWin
+                ? `snapped a ${trailingLosses}-game losing streak against`
+                : 'earned their first victory over';
               const score = Math.min(95, 50 + trailingLosses * 12);
               candidates.push({
                 type: 'nemesis_broken',
                 score,
                 winnerName: nameResolver(p1),
                 loserName: nameResolver(p2),
+                winnerTeamName: teamName,
+                loserTeamName: oppName,
                 priorLosses: trailingLosses,
-                facts: `${nameResolver(p1)} earned their first victory over ${nameResolver(p2)} after ${trailingLosses} straight losses against them`
+                facts: `${nameResolver(p1)} (${teamName}) ${streakPhrase} ${nameResolver(p2)} (${oppName}) as ${teamName} defeated ${oppName}`
               });
             }
           });
@@ -1086,7 +1113,7 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
     });
 
     // Angle 7: Notable Duo
-    [ { team: pA, res: resA }, { team: pB, res: resB } ].forEach(({ team, res }) => {
+    [ { team: pA, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, res, teamName, oppName }) => {
       const sortedP = [...team].sort();
       for (let i = 0; i < sortedP.length; i++) {
         for (let j = i + 1; j < sortedP.length; j++) {
@@ -1104,11 +1131,13 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
                 score,
                 player1Name: nameResolver(sortedP[i]),
                 player2Name: nameResolver(sortedP[j]),
+                teamName,
+                oppTeamName: oppName,
                 played: newPlayed,
                 won: newWon,
                 winRatePct: winRate,
                 status: 'dominant partners',
-                facts: `${nameResolver(sortedP[i])} and ${nameResolver(sortedP[j])} have now won ${newWon} of their ${newPlayed} matches as teammates (${winRate}%)`
+                facts: `${nameResolver(sortedP[i])} and ${nameResolver(sortedP[j])} (${teamName}) have now won ${newWon} of their ${newPlayed} matches as teammates (${winRate}%) as ${teamName} defeated ${oppName}`
               });
             }
           }
@@ -1117,29 +1146,33 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
     });
 
     // Angle 8: Return after Long Absence
-    [...pA, ...pB].forEach(p => {
-      const caps = preCaps[p] || 0;
-      const lastDate = lastPlayedDate[p];
-      if (caps >= 5 && lastDate && targetDate) {
-        const diffMs = targetDate.getTime() - lastDate.getTime();
-        const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-        if (diffDays >= 60) {
-          const months = Math.round(diffDays / 30);
-          const score = Math.min(90, 40 + Math.round(diffDays / 20) * 6);
-          candidates.push({
-            type: 'return',
-            score,
-            playerName: nameResolver(p),
-            daysAbsent: diffDays,
-            monthsAbsent: months,
-            facts: `${nameResolver(p)} returned to the league after ${diffDays} days (${months} months) since their last match`
-          });
+    [ { team: pA, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, res, teamName, oppName }) => {
+      team.forEach(p => {
+        const caps = preCaps[p] || 0;
+        const lastDate = lastPlayedDate[p];
+        if (caps >= 5 && lastDate && targetDate) {
+          const diffMs = targetDate.getTime() - lastDate.getTime();
+          const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
+          if (diffDays >= 60) {
+            const months = Math.round(diffDays / 30);
+            const score = Math.min(90, 40 + Math.round(diffDays / 20) * 6);
+            candidates.push({
+              type: 'return',
+              score,
+              playerName: nameResolver(p),
+              teamName,
+              oppTeamName: oppName,
+              daysAbsent: diffDays,
+              monthsAbsent: months,
+              facts: `${nameResolver(p)} (${teamName}) returned to the league after ${diffDays} days (${months} months) since their last match ${formatResultClause(teamName, oppName, res)}`
+            });
+          }
         }
-      }
+      });
     });
 
     // Angle 9: First Time Teammates (Both >= 10 caps, 0 prior games together)
-    [ { team: pA }, { team: pB } ].forEach(({ team }) => {
+    [ { team: pA, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, res, teamName, oppName }) => {
       const sortedP = [...team].sort();
       for (let i = 0; i < sortedP.length; i++) {
         for (let j = i + 1; j < sortedP.length; j++) {
@@ -1154,9 +1187,11 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
               score: Math.round(score),
               player1Name: nameResolver(p1),
               player2Name: nameResolver(p2),
+              teamName,
+              oppTeamName: oppName,
               p1Caps: c1 + 1,
               p2Caps: c2 + 1,
-              facts: `Veterans ${nameResolver(p1)} (${c1 + 1} caps) and ${nameResolver(p2)} (${c2 + 1} caps) shared a team for the first time in league history`
+              facts: `Veterans ${nameResolver(p1)} (${c1 + 1} caps) and ${nameResolver(p2)} (${c2 + 1} caps) shared a team (${teamName}) for the first time in league history ${formatResultClause(teamName, oppName, res)}`
             });
           }
         }
@@ -1164,7 +1199,7 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
     });
 
     // Angle 10: Venue Mastery
-    [ { team: pA, res: resA }, { team: pB, res: resB } ].forEach(({ team, res }) => {
+    [ { team: pA, res: resA, teamName: teamAName, oppName: teamBName }, { team: pB, res: resB, teamName: teamBName, oppName: teamAName } ].forEach(({ team, res, teamName, oppName }) => {
       if (res === 'W' && targetVenue) {
         team.forEach(p => {
           const vData = (venueStats[p] && venueStats[p][targetVenue]) ? venueStats[p][targetVenue] : { played: 0, won: 0 };
@@ -1178,11 +1213,13 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
                 type: 'venue',
                 score,
                 playerName: nameResolver(p),
+                teamName,
+                oppTeamName: oppName,
                 venueName: targetVenue,
                 venueWins: newWon,
                 venuePlayed: newPlayed,
                 venueWinRatePct: rate,
-                facts: `${nameResolver(p)} has won ${newWon} of ${newPlayed} games at ${targetVenue} (${rate}% win rate)`
+                facts: `${nameResolver(p)} (${teamName}) has won ${newWon} of ${newPlayed} games at ${targetVenue} (${rate}% win rate) as ${teamName} defeated ${oppName}`
               });
             }
           }
@@ -1204,6 +1241,290 @@ function computeMatchAngles(allMatches, targetMatchId, nameResolver = (id) => id
     silenceReason: isSilent ? (topAngle ? `Highest angle score (${topAngle.score} for ${topAngle.type}) below silence threshold (${RECAP_SILENCE_THRESHOLD})` : 'No qualifying angles detected') : null,
     allCandidates: candidates
   };
+}
+
+function normalizeRecapTextForMatch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[^\p{L}\p{N}\s'".,!?:/&-]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildMatchOutcomeContext(targetMatch, topAngle, nameResolver = (id) => id) {
+  const teams = Array.isArray(targetMatch && targetMatch.teams) ? targetMatch.teams : [];
+  const isTournament = targetMatch && targetMatch.type === 'Tournament';
+
+  let isDraw = false;
+  let winnerTeamName = null;
+  let loserTeamName = null;
+  let loserTeamNames = [];
+  let teamNames = [];
+  const teamRoles = new Map();
+
+  if (isTournament && teams.length >= 3) {
+    const sorted = [...teams].sort((a, b) => (a.rank || 99) - (b.rank || 99));
+    const winTeam = sorted[0];
+    winnerTeamName = (winTeam.teamName || '1st Place').trim();
+    teamRoles.set(winTeam, 'WINNERS (1st)');
+    loserTeamNames = sorted.slice(1).map((t, i) => {
+      const n = (t.teamName || `Team ${i + 2}`).trim();
+      teamRoles.set(t, `finished #${t.rank || (i + 2)}`);
+      return n;
+    });
+    loserTeamName = loserTeamNames[0] || null;
+    teamNames = sorted.map((t, i) => (t.teamName || `Team ${i + 1}`).trim());
+  } else if (teams.length >= 2) {
+    const tA = teams[0];
+    const tB = teams[1];
+    const nameA = (tA.teamName || 'Team A').trim();
+    const nameB = (tB.teamName || 'Team B').trim();
+    const sA = Number(tA.score) || 0;
+    const sB = Number(tB.score) || 0;
+    teamNames = [nameA, nameB];
+
+    if (sA === sB) {
+      isDraw = true;
+      teamRoles.set(tA, 'DREW');
+      teamRoles.set(tB, 'DREW');
+    } else if (sA > sB) {
+      winnerTeamName = nameA;
+      loserTeamName = nameB;
+      loserTeamNames = [nameB];
+      teamRoles.set(tA, 'WINNERS');
+      teamRoles.set(tB, 'LOSERS');
+    } else {
+      winnerTeamName = nameB;
+      loserTeamName = nameA;
+      loserTeamNames = [nameA];
+      teamRoles.set(tB, 'WINNERS');
+      teamRoles.set(tA, 'LOSERS');
+    }
+  }
+
+  // Map any players named by the angle to their actual team and outcome
+  const playerTeams = [];
+  if (topAngle && teams.length > 0) {
+    const seen = new Set();
+    const candidateNames = [
+      topAngle.playerName,
+      topAngle.winnerName,
+      topAngle.loserName,
+      topAngle.player1Name,
+      topAngle.player2Name
+    ].filter(Boolean);
+
+    for (const targetName of candidateNames) {
+      const targetNorm = normalizeRecapTextForMatch(targetName);
+      if (!targetNorm || seen.has(targetNorm)) continue;
+      for (let i = 0; i < teams.length; i++) {
+        const t = teams[i];
+        const tName = (t.teamName || `Team ${i + 1}`).trim();
+        const role = teamRoles.get(t) || '';
+        const found = (t.players || []).some(pid => {
+          const resolved = nameResolver(pid);
+          return normalizeRecapTextForMatch(resolved) === targetNorm || normalizeRecapTextForMatch(pid) === targetNorm;
+        });
+        if (found) {
+          seen.add(targetNorm);
+          playerTeams.push({ playerName: targetName, teamName: tName, role });
+          break;
+        }
+      }
+    }
+  }
+
+  const lines = [];
+  if (isDraw) {
+    lines.push(`- Result: DRAW (${teamNames[0]} vs ${teamNames[1]}) — NEITHER team won`);
+  } else if (isTournament && winnerTeamName) {
+    lines.push(`- Result: TOURNAMENT WIN`);
+    lines.push(`- Winning team (1st place): ${winnerTeamName}`);
+    if (loserTeamNames.length > 0) {
+      lines.push(`- Other teams: ${loserTeamNames.join(', ')} (did NOT win)`);
+    }
+  } else if (winnerTeamName && loserTeamName) {
+    lines.push(`- Result: WIN`);
+    lines.push(`- Winning team: ${winnerTeamName}`);
+    lines.push(`- Losing team: ${loserTeamName}`);
+  } else {
+    lines.push(`- Teams: ${teamNames.join(' vs ')}`);
+  }
+
+  if (playerTeams.length > 0) {
+    lines.push('- Players in this angle:');
+    for (const pt of playerTeams) {
+      lines.push(`  * ${pt.playerName} played for ${pt.teamName}${pt.role ? ` (${pt.role})` : ''}`);
+    }
+  }
+
+  return {
+    isDraw,
+    matchType: targetMatch ? targetMatch.type : 'Standard',
+    winnerTeamName,
+    loserTeamName,
+    loserTeamNames,
+    teamNames,
+    playerTeams,
+    promptBlock: `VERIFIED MATCH OUTCOME (GROUND TRUTH — NEVER CONTRADICT):\n${lines.join('\n')}`
+  };
+}
+
+function findEntityOccurrences(normText, normEntity) {
+  if (!normText || !normEntity || normEntity.length < 3) return [];
+  const positions = [];
+  let idx = normText.indexOf(normEntity);
+  while (idx !== -1) {
+    const before = idx === 0 ? ' ' : normText[idx - 1];
+    const afterIdx = idx + normEntity.length;
+    const after = afterIdx >= normText.length ? ' ' : normText[afterIdx];
+    const okBefore = !/[a-z0-9]/.test(before);
+    const okAfter = !/[a-z0-9]/.test(after);
+    if (okBefore && okAfter) {
+      positions.push(idx);
+    }
+    idx = normText.indexOf(normEntity, idx + 1);
+  }
+  return positions;
+}
+
+function validateRecapOutcome(recapText, outcome, topAngle = null) {
+  if (!recapText || typeof recapText !== 'string') {
+    return { valid: false, reason: 'Empty recap text' };
+  }
+  if (!outcome) return { valid: true, reason: null };
+
+  const normRecap = normalizeRecapTextForMatch(recapText);
+  const ACTIVE_WIN_RE = /\b(beat|beats|beating|defeated|defeats|defeating|triumphed over|triumphs over|edged|edged past|edged out|overcame|overcomes|topped|tops|bested|bests|routed|crushed|cruised past|dispatched|downed|downs|outlasted|outlasts|prevailed over|prevails over|overpowered|overpowers|conquered|conquers|got the better of|took down|ran past|outplayed|outclassed|humbled|humbles|humble|silenced|silences|halted|halts|stopped|stops|stunned|stuns|shocked|shocks|upset|upsets|sank|spoiled|spoils)\b|\b(?:victory|win|triumph|triumphed|prevailed|success|revenge)\s+over\b/;
+  const PASSIVE_LOSS_RE = /\b(lost to|loses to|fell to|falls to|succumbed to|succumbs to|bowed to|bows to|yielded to|was defeated by|were defeated by|was beaten by|were beaten by|defeated by|beaten by|edged by|topped by|outlasted by|bested by|crushed by|routed by|downed by|fell short against)\b/;
+  const SOLO_WIN_VERB_RE = /\b(won|triumphed|prevailed|claimed victory|claimed the win|secured victory|secured the win|came out on top|celebrated a win|took the win|emerged victorious|sealed victory|sealed the win)\b/;
+  const SOLO_LOSS_VERB_RE = /\b(lost|fell short|suffered a defeat|tasted defeat|came up short|went down in defeat|isn't invincible|aren't invincible|not invincible)\b/;
+
+  if (outcome.isDraw) {
+    const names = (outcome.teamNames || []).map(normalizeRecapTextForMatch).filter(n => n.length >= 3);
+    for (const tNorm of names) {
+      const occs = findEntityOccurrences(normRecap, tNorm);
+      for (const pos of occs) {
+        const after = normRecap.slice(pos + tNorm.length, pos + tNorm.length + 50).split(/[,.;!?]/)[0];
+        if (ACTIVE_WIN_RE.test(after) || PASSIVE_LOSS_RE.test(after) || SOLO_WIN_VERB_RE.test(after)) {
+          return { valid: false, reason: 'Draw match recap falsely claimed a winner' };
+        }
+      }
+    }
+    return { valid: true, reason: null };
+  }
+
+  const winNorm = normalizeRecapTextForMatch(outcome.winnerTeamName || '');
+  const loserList = (outcome.loserTeamNames && outcome.loserTeamNames.length > 0
+    ? outcome.loserTeamNames
+    : (outcome.loserTeamName ? [outcome.loserTeamName] : []))
+    .map(normalizeRecapTextForMatch)
+    .filter(n => n.length >= 3 && n !== winNorm);
+
+  const winPositions = winNorm.length >= 3 ? findEntityOccurrences(normRecap, winNorm) : [];
+
+  for (const loseNorm of loserList) {
+    const losePositions = findEntityOccurrences(normRecap, loseNorm);
+
+    // 1. Both winner and loser appear: check directional relation strictly between them
+    if (winPositions.length > 0 && losePositions.length > 0) {
+      for (const lPos of losePositions) {
+        for (const wPos of winPositions) {
+          if (lPos < wPos) {
+            const between = normRecap.slice(lPos + loseNorm.length, wPos);
+            if (!/[,.;!?]/.test(between) && ACTIVE_WIN_RE.test(between) && !PASSIVE_LOSS_RE.test(between)) {
+              return { valid: false, reason: 'Swapped winner and loser (stated losing team beat winning team)' };
+            }
+          } else if (wPos < lPos) {
+            const between = normRecap.slice(wPos + winNorm.length, lPos);
+            if (!/[,.;!?]/.test(between) && PASSIVE_LOSS_RE.test(between)) {
+              return { valid: false, reason: 'Swapped winner and loser (stated winning team lost to losing team)' };
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Losing team attributed solo victory
+    for (const lPos of losePositions) {
+      const after = normRecap.slice(lPos + loseNorm.length, lPos + loseNorm.length + 45).split(/[,.;!?]/)[0];
+      if (SOLO_WIN_VERB_RE.test(after)) {
+        return { valid: false, reason: 'Attributed victory to the losing team' };
+      }
+      const before = normRecap.slice(Math.max(0, lPos - 30), lPos);
+      if (/\b(?:victory|win|triumph)\s+for\s*$/i.test(before)) {
+        return { valid: false, reason: 'Attributed victory to the losing team' };
+      }
+      if (/\b(?:led|leading|guided|guiding|carried|carrying|powered|propelled)\s*$/i.test(before) && /\bto\s+(?:a\s+)?(?:win|victory|triumph)\b/.test(after)) {
+        return { valid: false, reason: 'Attributed victory to the losing team' };
+      }
+    }
+  }
+
+  // 3. Winning team attributed solo defeat
+  for (const wPos of winPositions) {
+    const after = normRecap.slice(wPos + winNorm.length, wPos + winNorm.length + 35).split(/[,.;!?]/)[0];
+    if (SOLO_LOSS_VERB_RE.test(after)) {
+      return { valid: false, reason: 'Attributed defeat to the winning team' };
+    }
+  }
+
+  // 4. Player-level reversal check on nemesis_broken (e.g. "<loserName> beat <winnerName>")
+  if (topAngle && topAngle.type === 'nemesis_broken' && topAngle.winnerName && topAngle.loserName) {
+    const pWinNorm = normalizeRecapTextForMatch(topAngle.winnerName);
+    const pLoseNorm = normalizeRecapTextForMatch(topAngle.loserName);
+    if (pWinNorm.length >= 3 && pLoseNorm.length >= 3 && pWinNorm !== pLoseNorm) {
+      const pWinPos = findEntityOccurrences(normRecap, pWinNorm);
+      const pLosePos = findEntityOccurrences(normRecap, pLoseNorm);
+      for (const lPos of pLosePos) {
+        for (const wPos of pWinPos) {
+          if (lPos < wPos) {
+            const between = normRecap.slice(lPos + pLoseNorm.length, wPos);
+            if (!/[,.;!?]/.test(between) && ACTIVE_WIN_RE.test(between) && !PASSIVE_LOSS_RE.test(between)) {
+              return { valid: false, reason: 'Reversed player nemesis outcome' };
+            }
+          } else if (wPos < lPos) {
+            const between = normRecap.slice(wPos + pWinNorm.length, lPos);
+            if (!/[,.;!?]/.test(between) && PASSIVE_LOSS_RE.test(between)) {
+              return { valid: false, reason: 'Reversed player nemesis outcome' };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { valid: true, reason: null };
+}
+
+function parseRecapResponse(rawText, knownTeamNames = []) {
+  let recapText = '';
+  try {
+    const cleaned = String(rawText || '').replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+    recapText = parsed.recap || cleaned;
+  } catch (e) {
+    recapText = String(rawText || '').replace(/[{}"]/g, '').trim();
+  }
+  if (recapText) {
+    // Mask punctuation inside known team names & initials (e.g. "C.F.", "Can Jure Mark a goal?")
+    // so the 1-sentence cap never truncates mid-team-name.
+    let masked = recapText.replace(/\b(?:[A-Z]\.){2,}/g, m => m.replace(/\./g, '_'));
+    for (const rawName of (knownTeamNames || [])) {
+      const name = String(rawName || '').trim();
+      if (name.length >= 3) {
+        const safe = name.replace(/[.!?]/g, '_');
+        masked = masked.split(name).join(safe);
+      }
+    }
+    const sentenceMatch = masked.match(/^.*?[.!?](?:\s|$)/);
+    if (sentenceMatch && sentenceMatch[0] && sentenceMatch[0].trim().length > 10) {
+      recapText = recapText.slice(0, sentenceMatch[0].trim().length).trim();
+    }
+  }
+  return recapText;
 }
 
 /** 5. Item 33: Match Recap Blurbs */
@@ -1268,15 +1589,13 @@ exports.generateMatchRecap = functions.https.onCall(async (data, context) => {
     }
 
     const topAngle = angleRes.topAngle;
-    const teamAName = (targetMatch.teams && targetMatch.teams[0] && targetMatch.teams[0].teamName) || 'Team A';
-    const teamBName = (targetMatch.teams && targetMatch.teams[1] && targetMatch.teams[1].teamName) || 'Team B';
+    const outcome = buildMatchOutcomeContext(targetMatch, topAngle, getName);
 
-    // Step 3: Minimal 1-Sentence Prompt
+    // Step 3: Minimal 1-Sentence Prompt with Ground-Truth Outcome
     const prompt = `You are the official match reporter for the Elderly Support recreational football league in Amsterdam.
 Write a single, compelling ONE-SENTENCE match recap highlighting the specific angle and verified facts below.
 
-TEAM NAMES (playful group in-jokes):
-- ${teamAName} vs ${teamBName}
+${outcome.promptBlock}
 
 SELECTED MATCH ANGLE (${topAngle.type}):
 ${topAngle.facts}
@@ -1289,25 +1608,34 @@ STRICT FACTUAL RULES:
 5. NEVER list full lineups or players not mentioned in the angle above.
 6. NEVER restate the full scoreline unless the scoreline is the angle itself.
 7. Tone: natural, engaging, witty, concise. Play along with playful team names if fitting.
-8. Return strict JSON:
+8. NEVER swap the winning team and losing team. Only the verified winning team won; if the result is a DRAW, neither team won.
+9. Return strict JSON:
 {"recap": "Single sentence recap text."}
 `;
 
-    const geminiRes = await callGeminiWithFallback(apiKey, prompt, selectedModel);
-    let recapText = '';
-    try {
-      const cleaned = geminiRes.text.replace(/^```json\s*/i, '').replace(/\s*```$/i, '').trim();
-      const parsed = JSON.parse(cleaned);
-      recapText = parsed.recap || cleaned;
-    } catch (e) {
-      recapText = geminiRes.text.replace(/[{}"]/g, '').trim();
-    }
+    let geminiRes = await callGeminiWithFallback(apiKey, prompt, selectedModel);
+    let recapText = parseRecapResponse(geminiRes.text, outcome.teamNames);
+    let validation = validateRecapOutcome(recapText, outcome, topAngle);
 
-    // Enforce strict 1-sentence cap
-    if (recapText) {
-      const sentenceMatch = recapText.match(/^.*?[.!?](?:\s|$)/);
-      if (sentenceMatch && sentenceMatch[0] && sentenceMatch[0].trim().length > 10) {
-        recapText = sentenceMatch[0].trim();
+    if (!validation.valid) {
+      console.warn(`generateMatchRecap validation failed (${validation.reason}); retrying once for match ${matchId}:`, recapText);
+      const correctionPrompt = `${prompt}
+CORRECTION REQUIRED — YOUR PREVIOUS DRAFT FAILED FACT CHECKING:
+- Error: ${validation.reason}
+- Rejected draft: "${recapText}"
+- Rewrite the single sentence so it strictly obeys the VERIFIED MATCH OUTCOME above (${outcome.isDraw ? 'DRAW — neither team won' : `WINNING TEAM: ${outcome.winnerTeamName}; LOSING TEAM: ${outcome.loserTeamName}`}).
+`;
+      const retryRes = await callGeminiWithFallback(apiKey, correctionPrompt, selectedModel);
+      const retryText = parseRecapResponse(retryRes.text, outcome.teamNames);
+      const retryValidation = validateRecapOutcome(retryText, outcome, topAngle);
+      if (retryValidation.valid) {
+        geminiRes = retryRes;
+        recapText = retryText;
+        validation = retryValidation;
+      } else {
+        console.warn(`generateMatchRecap retry still invalid (${retryValidation.reason}); falling back to deterministic facts for match ${matchId}:`, retryText);
+        const rawFacts = String(topAngle.facts || '').trim();
+        recapText = /[.!?]$/.test(rawFacts) ? rawFacts : `${rawFacts}.`;
       }
     }
 

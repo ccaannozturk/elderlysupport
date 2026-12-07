@@ -22,7 +22,7 @@ jobs:
 
       - name: JavaScript parses
         run: |
-          for f in app.js stats-core.js sw.js functions/index.js scripts/export-schedule.js; do
+          for f in app.js stats-core.js sw.js functions/index.js scripts/export-schedule.js scripts/audit-recaps.js; do
             node --check "$f" && echo "ok  $f"
           done
 
@@ -37,3 +37,6 @@ jobs:
 
       - name: Schedule export & weekly bucketing
         run: node tests/schedule.test.js
+
+      - name: Recap outcome & validator checks
+        run: node tests/recap-outcome.test.js
