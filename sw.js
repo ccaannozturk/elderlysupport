@@ -1,6 +1,6 @@
 /**
  * Service Worker: Elderly Support League PWA
- * Cache Version: esl-static-v5
+ * Cache Version: esl-static-v6
  *
  * EMERGENCY KILL SWITCH:
  * If the service worker ever misbehaves or serves stale assets that cannot be cleared:
@@ -9,7 +9,7 @@
  * 3. Deploy to production. All clients will automatically unregister the worker on next load.
  */
 
-const CACHE_NAME = 'esl-static-v5';
+const CACHE_NAME = 'esl-static-v6';
 
 // Static Shell Assets to Pre-cache
 const STATIC_ASSETS = [
@@ -93,6 +93,22 @@ self.addEventListener('fetch', (event) => {
         .catch(() => {
           return caches.match(req).then((cached) => cached || caches.match('./index.html'));
         })
+    );
+    return;
+  }
+
+  // 3b. Schedule JSON: NETWORK-FIRST with Cache Fallback so players see latest calendar updates
+  if (url.pathname.endsWith('/schedule.json')) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
     );
     return;
   }

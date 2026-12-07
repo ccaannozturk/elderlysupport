@@ -22,7 +22,7 @@ jobs:
 
       - name: JavaScript parses
         run: |
-          for f in app.js stats-core.js sw.js functions/index.js; do
+          for f in app.js stats-core.js sw.js functions/index.js scripts/export-schedule.js; do
             node --check "$f" && echo "ok  $f"
           done
 
@@ -34,3 +34,6 @@ jobs:
 
       - name: Magic Paste local parser
         run: node tests/magic-paste.test.js
+
+      - name: Schedule export & weekly bucketing
+        run: node tests/schedule.test.js

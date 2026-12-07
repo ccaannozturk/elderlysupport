@@ -13,21 +13,25 @@ const db = firebase.firestore();
 const auth = firebase.auth();
 const functions = firebase.functions();
 
-// Offline IndexedDB Persistence (Item 32)
-try {
-    db.enablePersistence({ synchronizeTabs: true }).catch(err => {
-        if (err.code === 'failed-precondition') {
-            console.warn('Firestore persistence warning: Multiple tabs open');
-        } else if (err.code === 'unimplemented') {
-            console.warn('Firestore persistence not supported in this browser');
-        }
-    });
-} catch (e) {}
+const isUsingEmulator = typeof location !== 'undefined'
+    && location.hostname === 'localhost'
+    && window.location.search.includes('useEmulator=true');
 
-if (location.hostname === 'localhost' && window.location.search.includes('useEmulator=true')) {
+if (isUsingEmulator) {
     db.useEmulator('localhost', 8080);
     auth.useEmulator('http://localhost:9099');
     functions.useEmulator('localhost', 5001);
+} else {
+    // Offline IndexedDB Persistence (Item 32)
+    try {
+        db.enablePersistence({ synchronizeTabs: true }).catch(err => {
+            if (err.code === 'failed-precondition') {
+                console.warn('Firestore persistence warning: Multiple tabs open');
+            } else if (err.code === 'unimplemented') {
+                console.warn('Firestore persistence not supported in this browser');
+            }
+        });
+    } catch (e) {}
 }
 
 // STAGE B & C: Collection Configuration
@@ -63,6 +67,14 @@ let unsubFixtures = null;
 let unsubRoasts = null;
 let communityListenersMode = null; // 'public' | 'admin' — resubscribed on auth change
 let communityFeedErrors = { fixtures: null, roasts: null };
+
+const SCHEDULE_REMOTE_URL = 'https://ccaannozturk.github.io/elderlysupport/public-data/schedule.json';
+const SCHEDULE_LOCAL_URL = './public-data/schedule.json';
+const SCHEDULE_CALENDAR_SUBSCRIBE_URL = 'https://calendar.google.com/calendar/render?cid=21quqd8ptmkdf23ok667emkb5o%40group.calendar.google.com';
+let scheduleData = null;
+let scheduleLoading = false;
+let scheduleError = null;
+let scheduleShowAllUpcoming = false;
 
 let playersRegistry = new Map(); // playerId -> { id, displayName, aliases, active }
 let currentModalContext = null; // { teamKey, index, rawInput, candidates, top3 }
@@ -196,6 +208,7 @@ document.addEventListener('DOMContentLoaded', () => {
     fetchPlayerNames();
     fetchMatches();
     fetchLocations();
+    fetchSchedule();
     // Opens the public (rules-compatible) listeners now; updateAuthUI swaps them
     // for the unconstrained admin listeners once auth resolves.
     subscribeCommunityCollections();
@@ -209,6 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupRoastVariantHandlers();
     setupChemistryHandlers();
     setupCommunityHandlers();
+    setupScheduleHandlers();
     setupRoastAdminHandlers();
 
     const lb = document.getElementById('leaderboard-body');
@@ -6074,6 +6088,482 @@ async function renderCommunityTab(matches, forcedMonth = null) {
     }
 }
 
+// ============================================================================
+// SCHEDULE TAB (Google Calendar public feed)
+// ============================================================================
+
+function scheduleAddDaysYmd(ymd, days) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+function scheduleMondayOfIsoWeek(ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const offset = dow === 0 ? -6 : 1 - dow;
+    return scheduleAddDaysYmd(ymd, offset);
+}
+
+function scheduleTodayYmd(now = new Date()) {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Amsterdam',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(now);
+}
+
+function scheduleWeekdayShort(ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+}
+
+/**
+ * Pure helper that groups upcoming calendar events into This Week (Wed/Sat/Other),
+ * Next Week (Wed/Sat/Other), Later weeks, and identifies the immediate Next Game.
+ */
+function bucketScheduleEvents(events, now = new Date()) {
+    const todayYmd = scheduleTodayYmd(now);
+    const thisWeekStart = scheduleMondayOfIsoWeek(todayYmd);
+    const thisWeekEnd = scheduleAddDaysYmd(thisWeekStart, 6);
+    const nextWeekStart = scheduleAddDaysYmd(thisWeekStart, 7);
+    const nextWeekEnd = scheduleAddDaysYmd(thisWeekStart, 13);
+    const afterNextWeekStart = scheduleAddDaysYmd(thisWeekStart, 14);
+
+    const sorted = [...(events || [])].sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+    const nowMs = now.getTime();
+    const nextGame = sorted.find(ev => {
+        const endMs = ev.end ? new Date(ev.end).getTime() : new Date(ev.start).getTime();
+        return !isNaN(endMs) && endMs > nowMs;
+    }) || null;
+
+    const makeWeekBucket = (startYmd, endYmd) => ({
+        startYmd,
+        endYmd,
+        wed: [],
+        sat: [],
+        other: [],
+        all: []
+    });
+
+    const thisWeek = makeWeekBucket(thisWeekStart, thisWeekEnd);
+    const nextWeek = makeWeekBucket(nextWeekStart, nextWeekEnd);
+    const later = [];
+
+    const pushToBucket = (bucket, ev) => {
+        bucket.all.push(ev);
+        const wd = ev.weekday || (ev.date ? scheduleWeekdayShort(ev.date) : '');
+        if (wd === 'Wed') bucket.wed.push(ev);
+        else if (wd === 'Sat') bucket.sat.push(ev);
+        else bucket.other.push(ev);
+    };
+
+    for (const ev of sorted) {
+        const d = ev.date || '';
+        if (!d) continue;
+        if (d >= thisWeekStart && d < nextWeekStart) {
+            pushToBucket(thisWeek, ev);
+        } else if (d >= nextWeekStart && d < afterNextWeekStart) {
+            pushToBucket(nextWeek, ev);
+        } else if (d >= afterNextWeekStart) {
+            later.push(ev);
+        }
+    }
+
+    return { todayYmd, nextGame, thisWeek, nextWeek, later };
+}
+
+function formatScheduleDayHeading(ymd) {
+    if (!ymd) return '';
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'UTC',
+        weekday: 'long',
+        day: 'numeric',
+        month: 'short'
+    }).format(dt);
+}
+
+function formatScheduleShortDate(ymd) {
+    if (!ymd) return '';
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+    return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'UTC',
+        day: 'numeric',
+        month: 'short'
+    }).format(dt);
+}
+
+function formatScheduleShortRange(startYmd, endYmd) {
+    return `${formatScheduleShortDate(startYmd)} – ${formatScheduleShortDate(endYmd)}`;
+}
+
+function formatScheduleRelativeBadge(ev, todayYmd, now) {
+    if (!ev) return '';
+    const nowMs = now.getTime();
+    const startMs = new Date(ev.start).getTime();
+    const endMs = ev.end ? new Date(ev.end).getTime() : startMs;
+    if (startMs <= nowMs && nowMs < endMs) return 'Live now';
+    if (ev.date === todayYmd) {
+        const cd = formatCountdown(new Date(ev.start));
+        return cd ? `Today · ${cd}` : 'Today';
+    }
+    if (ev.date === scheduleAddDaysYmd(todayYmd, 1)) {
+        return `Tomorrow · ${ev.startLocal || ''}`.trim();
+    }
+    return formatCountdown(new Date(ev.start));
+}
+
+function renderScheduleActionButtons(key, ev, compact = false) {
+    const mapsHref = safeUrl(ev.mapsUrl);
+    const hasQuery = !!(ev.mapQuery && ev.mapQuery.trim());
+    const btnSize = compact ? 'btn-sm py-1 px-2' : 'btn-sm';
+    const openBtn = mapsHref
+        ? `<a href="${esc(mapsHref)}" target="_blank" rel="noopener noreferrer" class="btn ${btnSize} btn-outline-primary sched-action-btn flex-grow-1"><i class="fas fa-location-dot"></i> Open in Maps</a>`
+        : '';
+    const previewBtn = hasQuery
+        ? `<button type="button" class="btn ${btnSize} btn-outline-secondary sched-action-btn" data-map-toggle="${esc(key)}" data-map-query="${esc(ev.mapQuery)}" aria-expanded="false"><i class="fas fa-map"></i> <span>Preview Map</span></button>`
+        : '';
+    if (!openBtn && !previewBtn) return '';
+    return `<div class="d-flex flex-wrap gap-2">${openBtn}${previewBtn}</div>`;
+}
+
+function renderScheduleWeekSlotCard(dayLabel, dayClass, eventsForDay, nextGameId, nowMs, keyPrefix) {
+    const pillClass = dayClass === 'wed' ? 'sched-day-wed' : (dayClass === 'sat' ? 'sched-day-sat' : 'sched-day-other');
+    const slotClass = dayClass === 'wed' ? 'sched-slot-wed' : (dayClass === 'sat' ? 'sched-slot-sat' : 'sched-slot-other');
+
+    if (!eventsForDay || eventsForDay.length === 0) {
+        return `
+        <div class="col-12 col-md-6">
+            <div class="sched-slot sched-slot-empty">
+                <span class="sched-day-pill ${pillClass}">${esc(dayLabel)}</span>
+                <div class="small text-muted">No ${esc(dayLabel.toLowerCase())} game booked</div>
+            </div>
+        </div>`;
+    }
+
+    return eventsForDay.map((ev, idx) => {
+        const endMs = ev.end ? new Date(ev.end).getTime() : new Date(ev.start).getTime();
+        const startMs = new Date(ev.start).getTime();
+        const isPlayed = !isNaN(endMs) && endMs <= nowMs;
+        const isLive = startMs <= nowMs && nowMs < endMs;
+        const isNext = nextGameId && ev.id === nextGameId;
+        const mapKey = `${keyPrefix}-${dayClass}-${idx}`;
+
+        let statusBadge = `<span class="badge bg-secondary bg-opacity-50 text-light" style="font-size:0.65rem;">UPCOMING</span>`;
+        if (isLive) statusBadge = `<span class="badge bg-success text-white" style="font-size:0.65rem;">LIVE NOW</span>`;
+        else if (isNext) statusBadge = `<span class="badge bg-primary text-white" style="font-size:0.65rem;">NEXT UP</span>`;
+        else if (isPlayed) statusBadge = `<span class="badge bg-dark border border-secondary text-muted" style="font-size:0.65rem;">PLAYED</span>`;
+
+        const slotModifiers = [
+            'sched-slot',
+            slotClass,
+            isNext ? 'sched-slot-next' : '',
+            isPlayed ? 'sched-slot-played' : ''
+        ].filter(Boolean).join(' ');
+
+        return `
+        <div class="col-12 col-md-6">
+            <div class="${slotModifiers}">
+                <div>
+                    <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
+                        <span class="sched-day-pill ${pillClass}">${esc(formatScheduleDayHeading(ev.date))}</span>
+                        ${statusBadge}
+                    </div>
+                    <div class="fw-bold text-white fs-6 mb-1">
+                        <i class="far fa-clock text-info me-1"></i>${esc(ev.startLocal || '')}${ev.endLocal ? ` – ${esc(ev.endLocal)}` : ''}
+                    </div>
+                    <div class="fw-semibold text-light small mb-1">
+                        <i class="fas fa-map-pin text-danger me-1"></i>${esc(ev.venue)}
+                    </div>
+                    ${ev.address ? `<div class="text-muted" style="font-size:0.76rem;">${esc(ev.address)}</div>` : ''}
+                    ${ev.note ? `<div class="mt-1"><span class="badge bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25" style="font-size:0.68rem;">${esc(ev.note)}</span></div>` : ''}
+                </div>
+                <div>
+                    ${renderScheduleActionButtons(mapKey, ev, true)}
+                    <div id="sched-map-${esc(mapKey)}" class="sched-map-wrap d-none"></div>
+                </div>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function renderScheduleWeekSection(title, weekBucket, nextGameId, nowMs, keyPrefix) {
+    const wedHtml = renderScheduleWeekSlotCard('Wednesday', 'wed', weekBucket.wed, nextGameId, nowMs, keyPrefix);
+    const satHtml = renderScheduleWeekSlotCard('Saturday', 'sat', weekBucket.sat, nextGameId, nowMs, keyPrefix);
+    const otherHtml = weekBucket.other.length > 0
+        ? renderScheduleWeekSlotCard('Extra Match', 'other', weekBucket.other, nextGameId, nowMs, keyPrefix)
+        : '';
+
+    return `
+    <div class="sched-week-card">
+        <div class="sched-week-header">
+            <h6 class="fw-bold text-white m-0 small text-uppercase" style="letter-spacing:0.6px;">
+                <i class="far fa-calendar-check text-info me-2"></i>${esc(title)}
+            </h6>
+            <span class="badge bg-dark border border-secondary text-muted font-monospace" style="font-size:0.72rem;">${esc(formatScheduleShortRange(weekBucket.startYmd, weekBucket.endYmd))}</span>
+        </div>
+        <div class="row g-2">
+            ${wedHtml}
+            ${satHtml}
+            ${otherHtml}
+        </div>
+    </div>`;
+}
+
+function renderScheduleTab() {
+    const container = document.getElementById('scheduleContainer');
+    if (!container) return;
+
+    if (scheduleLoading && !scheduleData) {
+        container.innerHTML = `<div class="text-center py-5 text-muted small"><div class="spinner-border spinner-border-sm text-secondary"></div> Loading Schedule...</div>`;
+        return;
+    }
+
+    if (scheduleError && !scheduleData) {
+        container.innerHTML = `
+        <div class="card bg-dark border-secondary p-4 text-center">
+            <div class="text-warning mb-2"><i class="fas fa-calendar-times fa-2x"></i></div>
+            <h6 class="fw-bold text-white mb-1">Couldn't load the schedule right now</h6>
+            <p class="small text-muted mb-3">${esc(scheduleError)}</p>
+            <div class="d-flex flex-wrap justify-content-center gap-2">
+                <button type="button" class="btn btn-sm btn-outline-info sched-action-btn px-3" data-schedule-action="refresh">
+                    <i class="fas fa-sync-alt"></i> Try Again
+                </button>
+                <a href="${esc(SCHEDULE_CALENDAR_SUBSCRIBE_URL)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-light sched-action-btn px-3">
+                    <i class="far fa-calendar-plus"></i> Open Google Calendar
+                </a>
+            </div>
+        </div>`;
+        return;
+    }
+
+    const events = (scheduleData && Array.isArray(scheduleData.events)) ? scheduleData.events : [];
+    const now = new Date();
+    const nowMs = now.getTime();
+    const { todayYmd, nextGame, thisWeek, nextWeek, later } = bucketScheduleEvents(events, now);
+    const nextGameId = nextGame ? nextGame.id : null;
+
+    // 1. Next Game Spotlight
+    let heroHtml = '';
+    if (nextGame) {
+        const startMs = new Date(nextGame.start).getTime();
+        const endMs = nextGame.end ? new Date(nextGame.end).getTime() : startMs;
+        const isLive = startMs <= nowMs && nowMs < endMs;
+        const relLabel = formatScheduleRelativeBadge(nextGame, todayYmd, now);
+        heroHtml = `
+        <div class="sched-hero">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                    <span class="badge ${isLive ? 'bg-success' : 'bg-primary'} text-white fw-bold">
+                        <i class="far fa-futbol me-1"></i>${isLive ? 'LIVE NOW' : 'NEXT GAME'}
+                    </span>
+                    <span class="small fw-bold text-info">
+                        <i class="far fa-clock me-1"></i>${esc(relLabel)}
+                    </span>
+                </div>
+                ${nextGame.note ? `<span class="badge bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25">${esc(nextGame.note)}</span>` : ''}
+            </div>
+            <div class="fs-4 fw-bold text-white mb-1">${esc(formatScheduleDayHeading(nextGame.date))}</div>
+            <div class="text-info fw-semibold mb-2">
+                ${esc(nextGame.startLocal || '')}${nextGame.endLocal ? ` – ${esc(nextGame.endLocal)}` : ''}
+                <span class="text-muted fw-normal small ms-1">· ${esc(nextGame.title || 'Football')}</span>
+            </div>
+            <div class="p-2 rounded bg-black bg-opacity-25 border border-secondary border-opacity-50 mb-3">
+                <div class="fw-bold text-white small"><i class="fas fa-map-marker-alt text-danger me-2"></i>${esc(nextGame.venue)}</div>
+                ${nextGame.address ? `<div class="text-muted ps-4" style="font-size:0.78rem;">${esc(nextGame.address)}</div>` : ''}
+            </div>
+            ${renderScheduleActionButtons('hero', nextGame, false)}
+            <div id="sched-map-hero" class="sched-map-wrap d-none"></div>
+        </div>`;
+    } else {
+        heroHtml = `
+        <div class="sched-hero text-center">
+            <div class="text-muted mb-2"><i class="far fa-calendar fa-2x"></i></div>
+            <h6 class="fw-bold text-white mb-1">No upcoming games booked yet</h6>
+            <p class="small text-muted mb-0">Check back soon or subscribe to the Google Calendar for updates.</p>
+        </div>`;
+    }
+
+    // 2. This Week & Next Week Overview
+    const thisWeekHtml = renderScheduleWeekSection('This Week', thisWeek, nextGameId, nowMs, 'tw');
+    const nextWeekHtml = renderScheduleWeekSection('Next Week', nextWeek, nextGameId, nowMs, 'nw');
+
+    // 3. Upcoming Schedule (Later Weeks)
+    let upcomingHtml = '';
+    if (later.length > 0) {
+        const DEFAULT_LIMIT = 6;
+        const visibleLater = scheduleShowAllUpcoming ? later : later.slice(0, DEFAULT_LIMIT);
+        const hiddenCount = Math.max(0, later.length - DEFAULT_LIMIT);
+
+        let lastWeekStart = null;
+        const rowsHtml = visibleLater.map((ev, idx) => {
+            const wkStart = scheduleMondayOfIsoWeek(ev.date);
+            let weekHeader = '';
+            if (wkStart !== lastWeekStart) {
+                lastWeekStart = wkStart;
+                const wkEnd = scheduleAddDaysYmd(wkStart, 6);
+                weekHeader = `
+                <div class="text-muted fw-bold text-uppercase mt-2 mb-1" style="font-size:0.68rem; letter-spacing:0.6px;">
+                    Week of ${esc(formatScheduleShortRange(wkStart, wkEnd))}
+                </div>`;
+            }
+
+            const wd = ev.weekday || scheduleWeekdayShort(ev.date);
+            const pillCls = wd === 'Wed' ? 'sched-day-wed' : (wd === 'Sat' ? 'sched-day-sat' : 'sched-day-other');
+            const mapKey = `up-${idx}`;
+
+            return `${weekHeader}
+            <div class="sched-upcoming-row">
+                <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+                    <div style="min-width:0; flex: 1 1 220px;">
+                        <div class="d-flex align-items-center flex-wrap gap-2 mb-1">
+                            <span class="sched-day-pill ${pillCls}">${esc(wd)} · ${esc(formatScheduleShortDate(ev.date))}</span>
+                            <span class="small fw-bold text-white">${esc(ev.startLocal || '')}${ev.endLocal ? `–${esc(ev.endLocal)}` : ''}</span>
+                            ${ev.note ? `<span class="badge bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25" style="font-size:0.65rem;">${esc(ev.note)}</span>` : ''}
+                        </div>
+                        <div class="fw-semibold text-light small">${esc(ev.venue)}</div>
+                        ${ev.address ? `<div class="text-muted" style="font-size:0.75rem;">${esc(ev.address)}</div>` : ''}
+                    </div>
+                    <div class="d-flex gap-2 align-items-center flex-shrink-0">
+                        ${safeUrl(ev.mapsUrl) ? `<a href="${esc(safeUrl(ev.mapsUrl))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary sched-action-btn px-2"><i class="fas fa-location-dot"></i> Maps</a>` : ''}
+                        ${ev.mapQuery ? `<button type="button" class="btn btn-sm btn-outline-secondary sched-action-btn px-2" data-map-toggle="${esc(mapKey)}" data-map-query="${esc(ev.mapQuery)}" aria-expanded="false"><i class="fas fa-map"></i> <span>Map</span></button>` : ''}
+                    </div>
+                </div>
+                <div id="sched-map-${esc(mapKey)}" class="sched-map-wrap d-none"></div>
+            </div>`;
+        }).join('');
+
+        const toggleMoreBtn = later.length > DEFAULT_LIMIT
+            ? `<button type="button" class="btn btn-sm btn-outline-secondary w-100 mt-3 sched-action-btn" data-schedule-action="toggle-more">
+                ${scheduleShowAllUpcoming ? '<i class="fas fa-chevron-up"></i> Show fewer' : `<i class="fas fa-chevron-down"></i> Show all upcoming (${hiddenCount} more)`}
+               </button>`
+            : '';
+
+        upcomingHtml = `
+        <div class="sched-week-card">
+            <div class="sched-week-header">
+                <h6 class="fw-bold text-white m-0 small text-uppercase" style="letter-spacing:0.6px;">
+                    <i class="fas fa-calendar-days text-warning me-2"></i>Upcoming Weeks
+                </h6>
+                <span class="badge bg-secondary bg-opacity-50 text-light font-monospace" style="font-size:0.72rem;">${later.length} scheduled</span>
+            </div>
+            <div>${rowsHtml}</div>
+            ${toggleMoreBtn}
+        </div>`;
+    }
+
+    // 4. Subscribe & Sync Footer
+    const subscribeUrl = safeUrl((scheduleData && scheduleData.subscribeUrl) || SCHEDULE_CALENDAR_SUBSCRIBE_URL);
+    let syncedStr = '';
+    if (scheduleData && scheduleData.generatedAt) {
+        const genDt = new Date(scheduleData.generatedAt);
+        if (!isNaN(genDt.getTime())) {
+            syncedStr = `Synced ${new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'Europe/Amsterdam',
+                day: 'numeric',
+                month: 'short',
+                hour: '2-digit',
+                minute: '2-digit'
+            }).format(genDt)}`;
+        }
+    }
+
+    const footerHtml = `
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 px-1">
+        <a href="${esc(subscribeUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-light sched-action-btn px-3">
+            <i class="far fa-calendar-plus text-info"></i> Subscribe in Google Calendar
+        </a>
+        <div class="d-flex align-items-center gap-2 text-muted" style="font-size:0.75rem;">
+            <span>Times in Europe/Amsterdam${syncedStr ? ` · ${esc(syncedStr)}` : ''}</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary py-1 px-2" data-schedule-action="refresh" title="Refresh schedule">
+                <i class="fas fa-sync-alt ${scheduleLoading ? 'fa-spin' : ''}"></i>
+            </button>
+        </div>
+    </div>`;
+
+    container.innerHTML = heroHtml + thisWeekHtml + nextWeekHtml + upcomingHtml + footerHtml;
+}
+
+async function fetchSchedule(forceRefresh = false) {
+    if (scheduleLoading) return;
+    scheduleLoading = true;
+    if (scheduleData) renderScheduleTab();
+
+    const isLocal = typeof location !== 'undefined' && (location.hostname === 'localhost' || location.hostname === '127.0.0.1');
+    const urls = isLocal ? [SCHEDULE_LOCAL_URL, SCHEDULE_REMOTE_URL] : [SCHEDULE_REMOTE_URL, SCHEDULE_LOCAL_URL];
+    const fetchOpts = { cache: forceRefresh ? 'no-store' : 'default' };
+
+    let lastErr = null;
+    for (const url of urls) {
+        try {
+            const res = await fetch(url, fetchOpts);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const json = await res.json();
+            if (!json || !Array.isArray(json.events)) throw new Error('Invalid schedule payload');
+            scheduleData = json;
+            scheduleError = null;
+            scheduleLoading = false;
+            renderScheduleTab();
+            return;
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+
+    scheduleError = lastErr ? lastErr.message : 'Unable to reach schedule feed';
+    scheduleLoading = false;
+    renderScheduleTab();
+}
+
+function setupScheduleHandlers() {
+    const container = document.getElementById('scheduleContainer');
+    if (!container) return;
+
+    container.addEventListener('click', (e) => {
+        const mapBtn = e.target.closest('[data-map-toggle]');
+        if (mapBtn) {
+            const key = mapBtn.dataset.mapToggle;
+            const query = mapBtn.dataset.mapQuery || '';
+            const wrap = document.getElementById(`sched-map-${key}`);
+            if (!wrap) return;
+
+            const willShow = wrap.classList.contains('d-none');
+            wrap.classList.toggle('d-none', !willShow);
+            mapBtn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+
+            const labelSpan = mapBtn.querySelector('span');
+            if (labelSpan) {
+                const compactLabel = key.startsWith('up-');
+                labelSpan.textContent = willShow ? (compactLabel ? 'Hide' : 'Hide Map') : (compactLabel ? 'Map' : 'Preview Map');
+            }
+
+            if (willShow && !wrap.querySelector('iframe') && query) {
+                const iframe = document.createElement('iframe');
+                iframe.className = 'sched-map-iframe';
+                iframe.title = `Map for ${query}`;
+                iframe.loading = 'lazy';
+                iframe.setAttribute('referrerpolicy', 'no-referrer-when-downgrade');
+                iframe.src = `https://maps.google.com/maps?q=${encodeURIComponent(query)}&t=&z=15&ie=UTF8&iwloc=&output=embed`;
+                wrap.appendChild(iframe);
+            }
+            return;
+        }
+
+        const actionBtn = e.target.closest('[data-schedule-action]');
+        if (!actionBtn) return;
+        const action = actionBtn.dataset.scheduleAction;
+        if (action === 'toggle-more') {
+            scheduleShowAllUpcoming = !scheduleShowAllUpcoming;
+            renderScheduleTab();
+        } else if (action === 'refresh') {
+            fetchSchedule(true);
+        }
+    });
+}
+
 // Listen for deep links & tab visibility
 if (typeof document !== 'undefined') {
     document.addEventListener('DOMContentLoaded', () => {
@@ -6082,6 +6572,10 @@ if (typeof document !== 'undefined') {
         document.querySelectorAll('#myTab button[data-bs-toggle="tab"]').forEach(tabBtn => {
             tabBtn.addEventListener('shown.bs.tab', () => {
                 updateFilterVisibility();
+                if (tabBtn.getAttribute('data-bs-target') === '#schedule') {
+                    if (scheduleError && !scheduleData) fetchSchedule(true);
+                    else renderScheduleTab();
+                }
             });
         });
     });
@@ -6112,7 +6606,8 @@ if (typeof module !== 'undefined' && module.exports) {
         resolvePlayerIdentifier,
         computeEloRatings,
         computeRoastAngles,
-        computeExpectedScore
+        computeExpectedScore,
+        bucketScheduleEvents
     };
 }
 

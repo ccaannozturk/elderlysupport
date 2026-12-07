@@ -37,15 +37,18 @@ jobs:
       - name: Regenerate the export
         run: node scripts/export-public.js
 
+      - name: Refresh public calendar schedule
+        run: node scripts/export-schedule.js
+
       - name: Commit only if the data actually changed
         run: |
-          if [ -z "$(git status --porcelain public-data/league.json)" ]; then
+          if [ -z "$(git status --porcelain public-data/league.json public-data/schedule.json)" ]; then
             echo "No change — nothing to commit."
             exit 0
           fi
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public-data/league.json
-          git commit -m "Refresh public league export"
+          git add public-data/league.json public-data/schedule.json
+          git commit -m "Refresh public league and schedule data"
           git pull --rebase origin main
           git push origin main

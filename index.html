@@ -417,6 +417,103 @@
         .chem-cell, .chem-row-head { cursor: pointer; }
         .chem-cell:hover { outline: 1px solid var(--accent); }
         .chem-pair-matches { max-height: 45vh; overflow-y: auto; }
+
+        /* SCHEDULE TAB */
+        @media (max-width: 480px) {
+            #myTab .nav-link { padding: 6px 10px; font-size: 0.86rem; }
+        }
+        .sched-hero {
+            background: linear-gradient(145deg, #161b22 0%, #131c2b 100%);
+            border: 1px solid rgba(47, 129, 247, 0.55);
+            border-radius: 14px;
+            padding: 18px;
+            margin-bottom: 18px;
+            box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+        }
+        .sched-week-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 14px;
+            margin-bottom: 14px;
+        }
+        .sched-week-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-bottom: 10px;
+            margin-bottom: 12px;
+            border-bottom: 1px solid var(--border);
+        }
+        .sched-slot {
+            background: #0d1117;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 12px;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .sched-slot-wed { border-top: 3px solid #58a6ff; }
+        .sched-slot-sat { border-top: 3px solid #f0883e; }
+        .sched-slot-other { border-top: 3px solid #3fb950; }
+        .sched-slot-next {
+            border-color: rgba(47, 129, 247, 0.65);
+            box-shadow: 0 0 0 1px rgba(47, 129, 247, 0.25);
+        }
+        .sched-slot-played { opacity: 0.62; }
+        .sched-slot-empty {
+            border-style: dashed;
+            background: rgba(255, 255, 255, 0.015);
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            min-height: 120px;
+        }
+        .sched-day-pill {
+            font-size: 0.7rem;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            text-transform: uppercase;
+            padding: 3px 8px;
+            border-radius: 6px;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .sched-day-wed { background: rgba(47, 129, 247, 0.16); color: #79c0ff; }
+        .sched-day-sat { background: rgba(240, 136, 62, 0.16); color: #ffa657; }
+        .sched-day-other { background: rgba(63, 185, 80, 0.16); color: #56d364; }
+        .sched-action-btn {
+            min-height: 38px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            border-radius: 8px;
+        }
+        .sched-map-wrap {
+            margin-top: 10px;
+            border-top: 1px solid var(--border);
+            padding-top: 10px;
+        }
+        .sched-map-iframe {
+            width: 100%;
+            height: 220px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: #010409;
+            display: block;
+        }
+        .sched-upcoming-row {
+            padding: 10px 0;
+            border-bottom: 1px dashed var(--border);
+        }
+        .sched-upcoming-row:last-child { border-bottom: none; padding-bottom: 0; }
     </style>
 </head>
 <body>
@@ -444,6 +541,7 @@
     <div class="container text-center mb-4">
         <ul class="nav nav-pills justify-content-center" id="myTab" role="tablist">
             <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#matches">Matches</button></li>
+            <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#schedule">Schedule</button></li>
             <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#leaderboard">Table</button></li>
             <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#insights">Stats <i class="fas fa-fire ms-1 text-warning"></i></button></li>
             <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#community">Community <i class="fas fa-trophy ms-1 text-info"></i></button></li>
@@ -455,6 +553,12 @@
         <div class="tab-content">
             <div class="tab-pane fade show active" id="matches">
                 <div id="match-history-list"><div class="text-center py-5 text-muted small">Loading data...</div></div>
+            </div>
+
+            <div class="tab-pane fade" id="schedule">
+                <div id="scheduleContainer">
+                    <div class="text-center py-5 text-muted small"><div class="spinner-border spinner-border-sm text-secondary"></div> Loading Schedule...</div>
+                </div>
             </div>
             
             <div class="tab-pane fade" id="leaderboard">
