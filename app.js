@@ -1490,7 +1490,7 @@ function processTeamStats(stats, playerArr, gf, ga, pts, isStandard = false) {
 
 function minAppearancesForPeriod(matchesInPeriod, isAllTime = false) {
     if (isAllTime) return MIN_APPEARANCES_PPG; // 10
-    return Math.max(2, Math.ceil(matchesInPeriod * 0.4));
+    return Math.min(MIN_APPEARANCES_PPG, Math.max(2, Math.ceil(matchesInPeriod * 0.4)));
 }
 
 function updateFilterVisibility() {
